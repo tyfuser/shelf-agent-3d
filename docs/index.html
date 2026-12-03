@@ -1,0 +1,1972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>shelf-agent-3d — Embodied 3D Robot Librarian Sandbox</title>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <style>
+    :root {
+      --bg-0: #090d16;
+      --bg-1: #0f172a;
+      --bg-2: #162033;
+      --bg-3: #1e293b;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text-0: #f8fafc;
+      --text-1: #cbd5e1;
+      --text-2: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --red-dark: #b91c1c;
+      --radius: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg-0);
+      color: var(--text-0);
+      font-family: var(--font);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+    }
+
+    /* Top Bar */
+    .topbar {
+      height: 58px;
+      padding: 0 18px;
+      background: rgba(15, 23, 42, 0.92);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      backdrop-filter: blur(12px);
+      z-index: 20;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 16px;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-2);
+      display: none;
+    }
+    @media (min-width: 1150px) { .brand-sub { display: inline; } }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      border: 1px solid var(--border);
+      background: var(--bg-2);
+      color: var(--text-1);
+      white-space: nowrap;
+    }
+
+    .badge .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    .badge.backend .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .badge.sandbox .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+    .badge.state-idle .dot { background: var(--accent); }
+    .badge.state-exec .dot { background: var(--green); animation: pulse 1s infinite; }
+    .badge.state-estop {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: #fecaca;
+    }
+    .badge.state-estop .dot { background: var(--red); box-shadow: 0 0 10px var(--red); animation: pulse 0.7s infinite; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn {
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-2);
+      color: var(--text-0);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--bg-3); border-color: rgba(148, 163, 184, 0.45); }
+    .btn:active { transform: translateY(1px); }
+
+    .btn-estop {
+      background: linear-gradient(180deg, #ef4444, #dc2626);
+      border-color: #f87171;
+      color: #fff;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 0 15px;
+      box-shadow: 0 0 16px rgba(239, 68, 68, 0.35);
+    }
+    .btn-estop:hover {
+      background: linear-gradient(180deg, #f87171, #ef4444);
+      box-shadow: 0 0 22px rgba(239, 68, 68, 0.55);
+    }
+    .btn-estop.latched {
+      background: linear-gradient(180deg, #f59e0b, #d97706);
+      border-color: #fbbf24;
+      color: #090d16;
+      box-shadow: 0 0 20px rgba(245, 158, 11, 0.5);
+    }
+
+    /* Main Split Layout */
+    .main {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .left-panel {
+      width: 36%;
+      min-width: 340px;
+      max-width: 490px;
+      background: var(--bg-1);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .panel-section {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-2);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .prompt-form {
+      display: flex;
+      gap: 8px;
+    }
+
+    .prompt-input {
+      flex: 1;
+      height: 40px;
+      padding: 0 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-0);
+      color: var(--text-0);
+      font-size: 13.5px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .prompt-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15);
+    }
+    .prompt-input::placeholder { color: #64748b; }
+
+    .btn-send {
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 9px;
+      border: none;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      color: #fff;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+      transition: filter 0.15s, transform 0.1s;
+    }
+    .btn-send:hover { filter: brightness(1.12); }
+    .btn-send:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .chip {
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(30, 41, 59, 0.7);
+      color: var(--text-1);
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .chip:hover {
+      border-color: var(--accent);
+      color: var(--text-0);
+      background: rgba(56, 189, 248, 0.14);
+    }
+
+    /* Timeline */
+    .timeline-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 14px 16px 10px;
+    }
+
+    .timeline {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-right: 4px;
+    }
+
+    .timeline::-webkit-scrollbar { width: 6px; }
+    .timeline::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 99px; }
+
+    .trace-empty {
+      margin: auto;
+      text-align: center;
+      color: var(--text-2);
+      font-size: 13px;
+      max-width: 280px;
+      line-height: 1.55;
+    }
+
+    .trace-card {
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .trace-card.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.09);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+    }
+    .trace-card.done {
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    .trace-card.error {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.1);
+    }
+
+    .trace-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .trace-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(56, 189, 248, 0.15);
+      color: #7dd3fc;
+    }
+    .trace-tag.perceive { background: rgba(129, 140, 248, 0.18); color: #c7d2fe; }
+    .trace-tag.plan { background: rgba(168, 85, 247, 0.18); color: #e9d5ff; }
+    .trace-tag.verify { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .trace-tag.error { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+
+    .trace-meta {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-2);
+    }
+
+    .trace-check {
+      color: var(--green);
+      font-weight: 700;
+    }
+    .trace-spinner {
+      color: var(--accent);
+      animation: pulse 0.9s infinite;
+    }
+
+    .trace-body {
+      color: var(--text-1);
+      line-height: 1.4;
+    }
+
+    /* Chaos & Control Card */
+    .chaos-card {
+      padding: 12px 16px 14px;
+      border-top: 1px solid var(--border);
+      background: rgba(9, 13, 22, 0.55);
+      flex-shrink: 0;
+    }
+
+    .control-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-1);
+    }
+
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      max-width: 210px;
+    }
+
+    input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .mono-val {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--accent);
+      min-width: 46px;
+      text-align: right;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-0);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+    }
+    .segmented button {
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .segmented button.active {
+      background: var(--bg-3);
+      color: var(--text-0);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+    }
+
+    /* Right 3D Viewport */
+    .viewport-panel {
+      flex: 1;
+      position: relative;
+      background: radial-gradient(circle at 50% 35%, #162238 0%, #090d16 80%);
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    #viewport-canvas-wrap {
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+
+    #viewport-canvas-wrap canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+    }
+    #viewport-canvas-wrap canvas:active { cursor: grabbing; }
+
+    .hud-top-left {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      display: flex;
+      gap: 8px;
+      pointer-events: none;
+      flex-wrap: wrap;
+    }
+
+    .hud-pill {
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      font-size: 11.5px;
+      color: var(--text-1);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+    }
+
+    .hud-top-right {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .hud-bottom {
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      pointer-events: none;
+      gap: 10px;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      padding: 7px 11px;
+      border-radius: 9px;
+      font-size: 11px;
+      color: var(--text-1);
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+    }
+
+    .estop-banner {
+      position: absolute;
+      top: 56px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(185, 28, 28, 0.92);
+      border: 1px solid #fca5a5;
+      color: #fff;
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      box-shadow: 0 8px 30px rgba(239, 68, 68, 0.45);
+      display: none;
+      z-index: 10;
+    }
+    .estop-banner.visible { display: block; }
+
+    @media (max-width: 860px) {
+      .main { flex-direction: column-reverse; }
+      .left-panel { width: 100%; max-width: none; min-width: 0; height: 48%; border-right: none; border-top: 1px solid var(--border); }
+      .viewport-panel { height: 52%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">S3</div>
+        <div>
+          <div class="brand-title">
+            <span>shelf-agent-3d</span>
+            <span id="mode-badge" class="badge sandbox"><span class="dot"></span><span id="mode-badge-text">LIVE BROWSER SANDBOX</span></span>
+          </div>
+          <span class="brand-sub">Natural-Language 3D Embodied Robot Librarian Sandbox</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="state-badge" class="badge state-idle"><span class="dot"></span><span id="state-text">IDLE</span> &middot; <span id="fps-text">60 FPS</span></span>
+        <button id="btn-reset" class="btn" title="Reset all books to sorting table">&#x21BA; Reset Scene</button>
+        <button id="btn-estop" class="btn btn-estop" title="Latch or release Emergency Stop">&#x26D4; EMERGENCY STOP</button>
+      </div>
+    </header>
+
+    <!-- Main Split Workspace -->
+    <div class="main">
+      <!-- Left Panel: Mission Control & Agent Trace -->
+      <aside class="left-panel">
+        <div class="panel-section">
+          <div class="section-label">
+            <span>Natural-Language Mission Control</span>
+            <span style="font-family:var(--mono); font-size:10.5px; color:var(--accent);">v0.1</span>
+          </div>
+          <form id="prompt-form" class="prompt-form">
+            <input
+              id="prompt-input"
+              class="prompt-input"
+              type="text"
+              placeholder="e.g. Organize all books by category..."
+              autocomplete="off"
+            />
+            <button id="btn-send" class="btn-send" type="submit">Run</button>
+          </form>
+          <div class="chips">
+            <button class="chip" data-prompt="Organize all books by category">Organize all books by category</button>
+            <button class="chip" data-prompt="Move the Red Robotics book to Top Shelf">Move the Red Robotics book to Top Shelf</button>
+            <button class="chip" data-prompt="Put all AI books on Shelf 2">Put all AI books on Shelf 2</button>
+            <button class="chip" data-prompt="Clear the table onto any open slots">Clear the table onto any open slots</button>
+          </div>
+        </div>
+
+        <div class="timeline-wrap">
+          <div class="section-label">
+            <span>Agent Reasoning &amp; Tool-Call Trace</span>
+            <span id="trace-counter" style="font-family:var(--mono); font-size:11px; color:var(--text-2);">0 steps</span>
+          </div>
+          <div id="timeline" class="timeline">
+            <div class="trace-empty">
+              Select a preset mission or type any natural-language command to watch the wheeled humanoid perceive, plan, and organize the 3D library.
+            </div>
+          </div>
+        </div>
+
+        <div class="chaos-card">
+          <div class="section-label" style="margin-bottom:4px;">
+            <span>Chaos &amp; Control Lab</span>
+            <span id="queue-badge" style="font-family:var(--mono); font-size:10.5px; color:var(--text-2);">Queue: 0</span>
+          </div>
+          <div class="control-row">
+            <span>Network / Inference Latency</span>
+            <div class="slider-wrap">
+              <input id="latency-slider" type="range" min="0" max="150" step="5" value="25" />
+              <span id="latency-val" class="mono-val">25 ms</span>
+            </div>
+          </div>
+          <div class="control-row">
+            <span>Control Policy Mode</span>
+            <div class="segmented" role="group" aria-label="Policy Mode">
+              <button id="policy-drop" class="active" type="button">DropOldest</button>
+              <button id="policy-fifo" type="button">FIFO</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Panel: Real-Time 3D Library Viewport -->
+      <section class="viewport-panel">
+        <div id="viewport-canvas-wrap"></div>
+
+        <div id="estop-banner" class="estop-banner">
+          &#x26A0; EMERGENCY STOP LATCHED &mdash; DAMPED HALT ACTIVE
+        </div>
+
+        <div class="hud-top-left">
+          <div class="hud-pill" id="hud-books">Table: 6 &middot; Shelf: 0</div>
+          <div class="hud-pill" id="hud-gripper">Gripper: OPEN</div>
+          <div class="hud-pill" id="hud-renderer">WebGL 3D</div>
+        </div>
+
+        <div class="hud-top-right">
+          <button id="btn-reset-view" class="btn" style="background:rgba(15,23,42,0.8); backdrop-filter:blur(8px);">Reset View</button>
+        </div>
+
+        <div class="hud-bottom">
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:#3b82f6"></span>AI (DL)</span>
+            <span class="legend-item"><span class="swatch" style="background:#06b6d4"></span>AI (RL)</span>
+            <span class="legend-item"><span class="swatch" style="background:#ef4444"></span>Robotics (Red)</span>
+            <span class="legend-item"><span class="swatch" style="background:#f97316"></span>Robotics (Org)</span>
+            <span class="legend-item"><span class="swatch" style="background:#10b981"></span>Systems</span>
+            <span class="legend-item"><span class="swatch" style="background:#a855f7"></span>Math</span>
+          </div>
+          <div class="hud-pill" style="font-size:11px;">Drag to Orbit &middot; Scroll to Zoom</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // =========================================================================
+      // 1. Shared World Constants (1:1 match with Python scene.py)
+      // =========================================================================
+      const TABLE_SLOTS = [
+        { x: -0.75, y: 0.78, z: 1.52 },
+        { x: -0.45, y: 0.78, z: 1.72 },
+        { x: -0.15, y: 0.78, z: 1.55 },
+        { x:  0.15, y: 0.78, z: 1.74 },
+        { x:  0.45, y: 0.78, z: 1.54 },
+        { x:  0.75, y: 0.78, z: 1.70 },
+      ];
+
+      const SHELF_TIERS = {
+        1: { tier: 1, name: "Shelf 1", label: "Tier 1: AI", category: "AI", y: 0.62 },
+        2: { tier: 2, name: "Shelf 2", label: "Tier 2: Robotics", category: "Robotics", y: 1.16 },
+        3: { tier: 3, name: "Shelf 3", label: "Tier 3: Systems", category: "Systems", y: 1.70 },
+      };
+      const SHELF_SLOT_XS = [-0.66, -0.22, 0.22, 0.66];
+      const SHELF_Z = -1.48;
+
+      const WAYPOINTS = {
+        home:    { x: 0.0, z:  0.15, yaw: 0.0 },
+        table:   { x: 0.0, z:  0.78, yaw: 0.0 },
+        shelf:   { x: 0.0, z: -0.62, yaw: Math.PI },
+        shelf_1: { x: 0.0, z: -0.62, yaw: Math.PI },
+        shelf_2: { x: 0.0, z: -0.62, yaw: Math.PI },
+        shelf_3: { x: 0.0, z: -0.62, yaw: Math.PI },
+      };
+
+      const CATEGORY_DEFAULT_TIER = { AI: 1, Robotics: 2, Systems: 3, Math: 3 };
+      const COLOR_KEYWORDS = {
+        blue: "blue", cyan: "cyan", teal: "cyan", red: "red",
+        orange: "orange", green: "green", emerald: "green",
+        purple: "purple", violet: "purple",
+      };
+
+      function createInitialBooks() {
+        const specs = [
+          ["book_1", "Deep Learning", "DL · AI", "AI", "blue", "#3b82f6", 0],
+          ["book_2", "Reinforcement Learning", "RL · AI", "AI", "cyan", "#06b6d4", 1],
+          ["book_3", "Modern Robotics", "ROB · R", "Robotics", "red", "#ef4444", 2],
+          ["book_4", "Probabilistic Robotics", "PROB · R", "Robotics", "orange", "#f97316", 3],
+          ["book_5", "Operating Systems", "OS · SYS", "Systems", "green", "#10b981", 4],
+          ["book_6", "Linear Algebra", "LA · MATH", "Math", "purple", "#a855f7", 5],
+        ];
+        return specs.map(([id, title, short_label, category, color, hex_color, tslot]) => ({
+          id, title, short_label, category, color, hex_color,
+          location: "table",
+          table_slot: tslot,
+          shelf_tier: null,
+          shelf_slot: null,
+          position: { ...TABLE_SLOTS[tslot] },
+        }));
+      }
+
+      // =========================================================================
+      // 2. Local Sandbox State & Offline Scene-Graph Planner
+      // =========================================================================
+      const appState = {
+        backendConnected: false,
+        backendMode: "browser_sandbox",
+        books: createInitialBooks(),
+        shelfSlots: {}, // "tier:slot" -> book_id | null
+        estop: false,
+        robotState: "IDLE",
+        heldBookId: null,
+        latencyMs: 25,
+        policyMode: "DropOldest", // "DropOldest" | "FIFO"
+        busy: false,
+        runToken: 0,
+      };
+
+      function resetLocalWorld() {
+        appState.books = createInitialBooks();
+        appState.shelfSlots = {};
+        for (let t = 1; t <= 3; t++) {
+          for (let s = 0; s < 4; s++) appState.shelfSlots[`${t}:${s}`] = null;
+        }
+        appState.heldBookId = null;
+        appState.estop = false;
+        appState.robotState = "IDLE";
+      }
+      resetLocalWorld();
+
+      function syncFromBackendScene(sceneData) {
+        if (!sceneData) return;
+        if (Array.isArray(sceneData.books)) {
+          appState.books = sceneData.books.map((b) => ({ ...b, position: { ...b.position } }));
+        }
+        if (Array.isArray(sceneData.shelves)) {
+          appState.shelfSlots = {};
+          for (const tier of sceneData.shelves) {
+            for (const slot of tier.slots) {
+              appState.shelfSlots[`${tier.tier}:${slot.slot}`] = slot.book_id;
+            }
+          }
+        }
+        if (sceneData.robot) {
+          appState.estop = Boolean(sceneData.robot.estop);
+          appState.heldBookId = sceneData.robot.held_book_id || null;
+          appState.robotState = sceneData.robot.state || (appState.estop ? "E_STOP_LATCHED" : "IDLE");
+        }
+      }
+
+      function shelfSlotPos(tier, slot) {
+        return { x: SHELF_SLOT_XS[slot], y: SHELF_TIERS[tier].y, z: SHELF_Z };
+      }
+
+      function planOfflineJS(instruction) {
+        const lower = instruction.trim().toLowerCase();
+        if (/\b(reset|messy table|clear shelf|start over)\b/.test(lower)) {
+          return [{ tool: "reset_scene", args: {}, summary: "Reset all 6 books back to the sorting table" }];
+        }
+
+        let explicitTier = null;
+        if (/\b(top\s*shelf|shelf\s*3|tier\s*3|third\s*shelf)\b/.test(lower)) explicitTier = 3;
+        else if (/\b(middle\s*shelf|mid\s*shelf|shelf\s*2|tier\s*2|second\s*shelf)\b/.test(lower)) explicitTier = 2;
+        else if (/\b(bottom\s*shelf|lower\s*shelf|shelf\s*1|tier\s*1|first\s*shelf)\b/.test(lower)) explicitTier = 1;
+
+        const byCategory = /\b(by category|categor|organize all|sort all)\b/.test(lower);
+        const openAny = /\b(any open|clear the table|open slots)\b/.test(lower);
+
+        // Select books
+        let candidates = appState.books.filter((b) => lower.includes(b.title.toLowerCase()));
+        if (candidates.length === 0) {
+          const colors = [];
+          for (const [kw, canonical] of Object.entries(COLOR_KEYWORDS)) {
+            if (new RegExp(`\\b${kw}\\b`).test(lower) && !colors.includes(canonical)) colors.push(canonical);
+          }
+          const categories = [];
+          if (/\b(ai|artificial intelligence|deep learning|reinforcement)\b/.test(lower)) categories.push("AI");
+          if (/\b(robotics|robot)\b/.test(lower)) categories.push("Robotics");
+          if (/\b(systems|operating systems|os)\b/.test(lower)) categories.push("Systems");
+          if (/\b(math|linear algebra|algebra)\b/.test(lower)) categories.push("Math");
+
+          if (colors.length && categories.length) {
+            candidates = appState.books.filter((b) => colors.includes(b.color) && categories.includes(b.category));
+          }
+          if (!candidates.length && colors.length) {
+            candidates = appState.books.filter((b) => colors.includes(b.color));
+          }
+          if (!candidates.length && categories.length) {
+            candidates = appState.books.filter((b) => categories.includes(b.category));
+          }
+          if (!candidates.length) {
+            const onTable = appState.books.filter((b) => b.location === "table");
+            candidates = onTable.length ? onTable : [...appState.books];
+          }
+        }
+
+        const virtualOcc = new Set();
+        for (const [k, v] of Object.entries(appState.shelfSlots)) {
+          if (v !== null) virtualOcc.add(k);
+        }
+
+        const steps = [];
+        for (const book of candidates) {
+          const targetTier = explicitTier !== null
+            ? explicitTier
+            : (byCategory || !openAny ? (CATEGORY_DEFAULT_TIER[book.category] || 3) : 1);
+
+          if (book.location === "shelf" && book.shelf_tier === targetTier) continue;
+          if (book.location === "shelf" && book.shelf_tier !== null && book.shelf_slot !== null) {
+            virtualOcc.delete(`${book.shelf_tier}:${book.shelf_slot}`);
+          }
+
+          const tierOrder = (openAny || explicitTier === null)
+            ? [targetTier, ...[1, 2, 3].filter((t) => t !== targetTier)]
+            : [targetTier];
+
+          let chosen = null;
+          for (const t of tierOrder) {
+            for (let s = 0; s < 4; s++) {
+              if (!virtualOcc.has(`${t}:${s}`)) {
+                chosen = { tier: t, slot: s };
+                break;
+              }
+            }
+            if (chosen) break;
+          }
+          if (!chosen) continue;
+
+          virtualOcc.add(`${chosen.tier}:${chosen.slot}`);
+          const srcNav = book.location === "table" ? "table" : `shelf_${book.shelf_tier}`;
+          const dstPos = shelfSlotPos(chosen.tier, chosen.slot);
+
+          steps.push({
+            tool: "navigate_to",
+            args: { target: srcNav, x: book.position.x },
+            summary: `Navigate to ${srcNav} near '${book.title}'`,
+          });
+          steps.push({
+            tool: "pick_book",
+            args: { book_id: book.id },
+            summary: `Grasp '${book.title}' (${book.color}, ${book.category})`,
+          });
+          steps.push({
+            tool: "navigate_to",
+            args: { target: `shelf_${chosen.tier}`, x: dstPos.x },
+            summary: `Carry '${book.title}' to ${SHELF_TIERS[chosen.tier].label}`,
+          });
+          steps.push({
+            tool: "place_on_shelf",
+            args: { tier: chosen.tier, slot: chosen.slot },
+            summary: `Place '${book.title}' on Shelf ${chosen.tier}, Slot ${chosen.slot + 1}`,
+          });
+        }
+
+        steps.push({
+          tool: "verify_shelf",
+          args: {},
+          summary: "Verify final bookshelf occupancy and return arm to idle",
+        });
+        return steps;
+      }
+
+      // =========================================================================
+      // 3. Kinematic Robot Controller (with Latency & DropOldest vs FIFO Policy)
+      // =========================================================================
+      const robotSim = {
+        x: 0.0, z: 0.15, yaw: 0.0,
+        vx: 0.0, vz: 0.0, vyaw: 0.0,
+        targetX: 0.0, targetZ: 0.15, targetYaw: 0.0,
+        // End-effector in robot-local coords (forward = +z_local, up = +y)
+        eeLocal: { y: 1.05, r: 0.34 },
+        eeTarget: { y: 1.05, r: 0.34 },
+        gripperOpen: 1.0, // 1.0 = open, 0.0 = closed
+        gripperTarget: 1.0,
+        heldBookId: null,
+        commandQueue: [], // for simulated network/inference latency
+        lastAppliedTime: 0,
+      };
+
+      function pushControlCommand(cmd) {
+        const deliverAt = performance.now() + appState.latencyMs;
+        const entry = { deliverAt, ...cmd };
+        if (appState.policyMode === "DropOldest") {
+          // Keep only the freshest command
+          robotSim.commandQueue = [entry];
+        } else {
+          // FIFO backlog causes visible overshoot / lag when latency is high
+          robotSim.commandQueue.push(entry);
+          if (robotSim.commandQueue.length > 18) robotSim.commandQueue.shift();
+        }
+      }
+
+      function stepControlQueue(now) {
+        document.getElementById("queue-badge").textContent = `Queue: ${robotSim.commandQueue.length}`;
+        if (appState.estop) {
+          robotSim.commandQueue.length = 0;
+          return;
+        }
+        while (robotSim.commandQueue.length > 0 && robotSim.commandQueue[0].deliverAt <= now) {
+          const cmd = robotSim.commandQueue.shift();
+          if (cmd.x !== undefined) robotSim.targetX = cmd.x;
+          if (cmd.z !== undefined) robotSim.targetZ = cmd.z;
+          if (cmd.yaw !== undefined) robotSim.targetYaw = cmd.yaw;
+          if (cmd.eeY !== undefined) robotSim.eeTarget.y = cmd.eeY;
+          if (cmd.eeR !== undefined) robotSim.eeTarget.r = cmd.eeR;
+          if (cmd.gripper !== undefined) robotSim.gripperTarget = cmd.gripper;
+        }
+      }
+
+      function shortestAngleDiff(from, to) {
+        let diff = ((to - from + Math.PI) % (2 * Math.PI)) - Math.PI;
+        if (diff < -Math.PI) diff += 2 * Math.PI;
+        return diff;
+      }
+
+      function updateRobotPhysics(dt) {
+        stepControlQueue(performance.now());
+
+        if (appState.estop) {
+          // Immediate damped halt!
+          const damp = Math.exp(-16 * dt);
+          robotSim.vx *= damp;
+          robotSim.vz *= damp;
+          robotSim.vyaw *= damp;
+          robotSim.x += robotSim.vx * dt;
+          robotSim.z += robotSim.vz * dt;
+          robotSim.yaw += robotSim.vyaw * dt;
+          return;
+        }
+
+        // Under FIFO + high latency, inject realistic underdamped overshoot
+        const fifoJitter = appState.policyMode === "FIFO" && appState.latencyMs > 45;
+        const stiffness = fifoJitter ? 14.0 : 10.5;
+        const damping = fifoJitter ? 3.2 : 6.4;
+
+        const ax = (robotSim.targetX - robotSim.x) * stiffness - robotSim.vx * damping;
+        const az = (robotSim.targetZ - robotSim.z) * stiffness - robotSim.vz * damping;
+        const dyaw = shortestAngleDiff(robotSim.yaw, robotSim.targetYaw);
+        const ayaw = dyaw * (stiffness * 1.1) - robotSim.vyaw * damping;
+
+        robotSim.vx += ax * dt;
+        robotSim.vz += az * dt;
+        robotSim.vyaw += ayaw * dt;
+
+        robotSim.x += robotSim.vx * dt;
+        robotSim.z += robotSim.vz * dt;
+        robotSim.yaw += robotSim.vyaw * dt;
+
+        // Smooth arm & gripper tracking
+        const armAlpha = 1 - Math.exp(-9.0 * dt);
+        robotSim.eeLocal.y += (robotSim.eeTarget.y - robotSim.eeLocal.y) * armAlpha;
+        robotSim.eeLocal.r += (robotSim.eeTarget.r - robotSim.eeLocal.r) * armAlpha;
+        robotSim.gripperOpen += (robotSim.gripperTarget - robotSim.gripperOpen) * (1 - Math.exp(-14.0 * dt));
+      }
+
+      // 2-link analytical IK in the sagittal (r, y) plane from shoulder (0, 1.08)
+      function solve2LinkIK(targetR, targetY) {
+        const shoulderY = 1.08;
+        const shoulderR = 0.14;
+        const L1 = 0.46;
+        const L2 = 0.44;
+        let dr = targetR - shoulderR;
+        let dy = targetY - shoulderY;
+        const dist = Math.hypot(dr, dy);
+        const maxReach = L1 + L2 - 0.02;
+        const minReach = 0.14;
+        const clamped = Math.max(minReach, Math.min(maxReach, dist));
+        if (dist > 1e-5) {
+          dr = (dr / dist) * clamped;
+          dy = (dy / dist) * clamped;
+        }
+        const cosElbow = Math.max(-1, Math.min(1, (clamped * clamped - L1 * L1 - L2 * L2) / (2 * L1 * L2)));
+        const elbow = -Math.acos(cosElbow); // elbow-up / natural forward bend
+        const phi = Math.atan2(dy, dr);
+        const psi = Math.atan2(L2 * Math.sin(elbow), L1 + L2 * Math.cos(elbow));
+        const shoulder = phi - psi;
+        return {
+          shoulder,
+          elbow,
+          elbowPos: { r: shoulderR + L1 * Math.cos(shoulder), y: shoulderY + L1 * Math.sin(shoulder) },
+          wristPos: { r: shoulderR + dr, y: shoulderY + dy },
+        };
+      }
+
+      // =========================================================================
+      // 4. Three.js 3D Renderer + 2D Isometric Canvas Fallback
+      // =========================================================================
+      const wrap = document.getElementById("viewport-canvas-wrap");
+      let rendererMode = "3d";
+      let threeCtx = null;
+      let canvas2dCtx = null;
+
+      function makeLabelTexture(text, bgHex, fgHex, w = 256, h = 96, fontSize = 30) {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d");
+        ctx.fillStyle = bgHex;
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = "rgba(255,255,255,0.2)";
+        ctx.lineWidth = 4;
+        ctx.strokeRect(4, 4, w - 8, h - 8);
+        ctx.fillStyle = fgHex;
+        ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, Inter, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, w / 2, h / 2);
+        const tex = new THREE.CanvasTexture(c);
+        tex.needsUpdate = true;
+        return tex;
+      }
+
+      function initThreeRenderer() {
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0b1220);
+        scene.fog = new THREE.Fog(0x0b1220, 7.5, 16);
+
+        const camera = new THREE.PerspectiveCamera(42, wrap.clientWidth / wrap.clientHeight, 0.1, 40);
+        const orbit = { theta: 0.62, phi: 1.06, radius: 4.85, target: new THREE.Vector3(0, 0.95, 0.05) };
+
+        function updateCamera() {
+          const sinPhi = Math.sin(orbit.phi);
+          camera.position.set(
+            orbit.target.x + orbit.radius * sinPhi * Math.sin(orbit.theta),
+            orbit.target.y + orbit.radius * Math.cos(orbit.phi),
+            orbit.target.z + orbit.radius * sinPhi * Math.cos(orbit.theta)
+          );
+          camera.lookAt(orbit.target);
+        }
+        updateCamera();
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.12;
+        wrap.appendChild(renderer.domElement);
+
+        // Studio Lighting
+        const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.85);
+        scene.add(hemi);
+
+        const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.35);
+        keyLight.position.set(3.4, 5.6, 3.2);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(1024, 1024);
+        keyLight.shadow.camera.near = 0.5;
+        keyLight.shadow.camera.far = 14;
+        const d = 3.6;
+        keyLight.shadow.camera.left = -d;
+        keyLight.shadow.camera.right = d;
+        keyLight.shadow.camera.top = d;
+        keyLight.shadow.camera.bottom = -d;
+        keyLight.shadow.bias = -0.0005;
+        scene.add(keyLight);
+
+        const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
+        rimLight.position.set(-3.5, 3.0, -2.8);
+        scene.add(rimLight);
+
+        // Floor & Architectural Grid
+        const floorGeo = new THREE.PlaneGeometry(16, 16);
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.88, metalness: 0.1 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        const grid = new THREE.GridHelper(10, 20, 0x334155, 0x1e293b);
+        grid.position.y = 0.003;
+        scene.add(grid);
+
+        // Sorting Table (z = 1.65)
+        const tableGroup = new THREE.Group();
+        const woodMat = new THREE.MeshStandardMaterial({ color: 0x9a6b42, roughness: 0.62, metalness: 0.05 });
+        const metalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.65 });
+
+        const tableTop = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.07, 0.78), woodMat);
+        tableTop.position.set(0, 0.725, 1.63);
+        tableTop.castShadow = true;
+        tableTop.receiveShadow = true;
+        tableGroup.add(tableTop);
+
+        for (const lx of [-0.96, 0.96]) {
+          for (const lz of [1.31, 1.95]) {
+            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.06), metalMat);
+            leg.position.set(lx, 0.36, lz);
+            leg.castShadow = true;
+            tableGroup.add(leg);
+          }
+        }
+        const tableSign = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.95, 0.16),
+          new THREE.MeshBasicMaterial({ map: makeLabelTexture("SORTING TABLE", "#1e293b", "#e2e8f0", 320, 64, 24) })
+        );
+        tableSign.position.set(0, 0.725, 2.025);
+        tableGroup.add(tableSign);
+        scene.add(tableGroup);
+
+        // 3-Tier Bookshelf (z = -1.55)
+        const shelfGroup = new THREE.Group();
+        const shelfWood = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.25 });
+        const shelfBackMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 });
+
+        // Side uprights + back panel
+        for (const sx of [-1.02, 1.02]) {
+          const upright = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.15, 0.44), shelfWood);
+          upright.position.set(sx, 1.075, -1.55);
+          upright.castShadow = true;
+          upright.receiveShadow = true;
+          shelfGroup.add(upright);
+        }
+        const backPanel = new THREE.Mesh(new THREE.BoxGeometry(2.04, 2.12, 0.03), shelfBackMat);
+        backPanel.position.set(0, 1.07, -1.75);
+        backPanel.receiveShadow = true;
+        shelfGroup.add(backPanel);
+
+        // Top cap & 3 tier planks with labels + slot markers
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.05, 0.46), shelfWood);
+        cap.position.set(0, 2.14, -1.55);
+        cap.castShadow = true;
+        shelfGroup.add(cap);
+
+        const slotMarkerMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32 });
+        for (const tierId of [1, 2, 3]) {
+          const meta = SHELF_TIERS[tierId];
+          const plankY = meta.y - 0.12;
+          const plank = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.045, 0.42), shelfWood);
+          plank.position.set(0, plankY, -1.55);
+          plank.castShadow = true;
+          plank.receiveShadow = true;
+          shelfGroup.add(plank);
+
+          // Front tier label strip
+          const badgeTex = makeLabelTexture(meta.label.toUpperCase(), "#0f172a", "#7dd3fc", 360, 56, 22);
+          const badgeMesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.86, 0.12),
+            new THREE.MeshBasicMaterial({ map: badgeTex })
+          );
+          badgeMesh.position.set(0, plankY - 0.002, -1.335);
+          shelfGroup.add(badgeMesh);
+
+          // 4 subtle slot markers on each tier
+          for (const sx of SHELF_SLOT_XS) {
+            const marker = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.22), slotMarkerMat);
+            marker.rotation.x = -Math.PI / 2;
+            marker.position.set(sx, plankY + 0.025, SHELF_Z);
+            shelfGroup.add(marker);
+          }
+        }
+        scene.add(shelfGroup);
+
+        // Books (6 meshes with readable spine/cover textures)
+        const bookMeshes = {};
+        for (const book of appState.books) {
+          const tex = makeLabelTexture(book.short_label, book.hex_color, "#ffffff", 192, 256, 28);
+          const coverMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.08 });
+          const sideMat = new THREE.MeshStandardMaterial({ color: book.hex_color, roughness: 0.5 });
+          const pageMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.85 });
+          const geo = new THREE.BoxGeometry(0.15, 0.23, 0.055);
+          const mesh = new THREE.Mesh(geo, [sideMat, pageMat, pageMat, pageMat, coverMat, coverMat]);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          scene.add(mesh);
+          bookMeshes[book.id] = mesh;
+        }
+
+        // Wheeled Humanoid Robot
+        const robotRoot = new THREE.Group();
+        scene.add(robotRoot);
+
+        const bodyWhite = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.25 });
+        const bodyDark = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.6 });
+        const jointMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.3, metalness: 0.75 });
+        const ledMat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 1.5, roughness: 0.2,
+        });
+
+        // Mobile wheeled base
+        const baseCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.31, 0.16, 28), bodyDark);
+        baseCyl.position.y = 0.10;
+        baseCyl.castShadow = true;
+        robotRoot.add(baseCyl);
+
+        const ledRing = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.018, 12, 36), ledMat);
+        ledRing.rotation.x = Math.PI / 2;
+        ledRing.position.y = 0.175;
+        robotRoot.add(ledRing);
+
+        // Wheels
+        for (const wx of [-0.26, 0.26]) {
+          const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.05, 16), jointMat);
+          wheel.rotation.z = Math.PI / 2;
+          wheel.position.set(wx, 0.075, 0);
+          robotRoot.add(wheel);
+        }
+
+        // Spine column + sculpted torso
+        const column = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 0.62, 18), bodyDark);
+        column.position.y = 0.48;
+        column.castShadow = true;
+        robotRoot.add(column);
+
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.42, 0.22), bodyWhite);
+        torso.position.y = 0.96;
+        torso.castShadow = true;
+        robotRoot.add(torso);
+
+        // Head + camera visor
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.17, 0.19), bodyWhite);
+        head.position.set(0, 1.31, 0.02);
+        head.castShadow = true;
+        robotRoot.add(head);
+
+        const visor = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.065, 0.03), ledMat);
+        visor.position.set(0, 1.31, 0.115);
+        robotRoot.add(visor);
+
+        // 2-Link Articulated Arm (upper arm, forearm, wrist + parallel gripper)
+        const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 14), jointMat);
+        shoulderJoint.position.set(0, 1.08, 0.14);
+        robotRoot.add(shoulderJoint);
+
+        const upperArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.46, 12), bodyWhite);
+        upperArmMesh.castShadow = true;
+        robotRoot.add(upperArmMesh);
+
+        const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.044, 14, 14), jointMat);
+        robotRoot.add(elbowJoint);
+
+        const forearmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 0.44, 12), bodyDark);
+        forearmMesh.castShadow = true;
+        robotRoot.add(forearmMesh);
+
+        const wristGroup = new THREE.Group();
+        robotRoot.add(wristGroup);
+
+        const palm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.035, 0.05), jointMat);
+        wristGroup.add(palm);
+
+        const fingerL = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.035, 0.11), ledMat);
+        const fingerR = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.035, 0.11), ledMat);
+        fingerL.position.set(-0.06, 0, 0.065);
+        fingerR.position.set(0.06, 0, 0.065);
+        wristGroup.add(fingerL);
+        wristGroup.add(fingerR);
+
+        // Orbit drag & zoom controls
+        let dragging = false;
+        let prevX = 0, prevY = 0;
+        renderer.domElement.addEventListener("pointerdown", (e) => {
+          dragging = true;
+          prevX = e.clientX;
+          prevY = e.clientY;
+        });
+        window.addEventListener("pointerup", () => { dragging = false; });
+        window.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          const dx = e.clientX - prevX;
+          const dy = e.clientY - prevY;
+          prevX = e.clientX;
+          prevY = e.clientY;
+          orbit.theta -= dx * 0.007;
+          orbit.phi = Math.max(0.32, Math.min(1.48, orbit.phi - dy * 0.006));
+          updateCamera();
+        });
+        renderer.domElement.addEventListener("wheel", (e) => {
+          e.preventDefault();
+          orbit.radius = Math.max(2.6, Math.min(8.5, orbit.radius + e.deltaY * 0.003));
+          updateCamera();
+        }, { passive: false });
+
+        window.addEventListener("resize", () => {
+          if (!wrap.clientWidth || !wrap.clientHeight) return;
+          camera.aspect = wrap.clientWidth / wrap.clientHeight;
+          camera.updateProjectionMatrix();
+          renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+        });
+
+        function alignCylinder(mesh, p1, p2) {
+          const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+          mesh.position.copy(mid);
+          const dir = new THREE.Vector3().subVectors(p2, p1);
+          const len = dir.length();
+          if (len > 1e-4) {
+            mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          }
+        }
+
+        return {
+          scene, camera, renderer, orbit, updateCamera,
+          robotRoot, ledMat, upperArmMesh, elbowJoint, forearmMesh,
+          wristGroup, fingerL, fingerR, bookMeshes, alignCylinder,
+        };
+      }
+
+      // 2D Isometric Canvas Fallback (if Three.js CDN is blocked offline)
+      function init2DFallback() {
+        rendererMode = "2d";
+        document.getElementById("hud-renderer").textContent = "2D Isometric Fallback";
+        const canvas = document.createElement("canvas");
+        wrap.appendChild(canvas);
+        const ctx = canvas.getContext("2d");
+        function resize() {
+          canvas.width = wrap.clientWidth * (window.devicePixelRatio || 1);
+          canvas.height = wrap.clientHeight * (window.devicePixelRatio || 1);
+        }
+        resize();
+        window.addEventListener("resize", resize);
+        return { canvas, ctx };
+      }
+
+      if (typeof window.THREE !== "undefined") {
+        try {
+          threeCtx = initThreeRenderer();
+        } catch (err) {
+          console.warn("WebGL unavailable, falling back to 2D Canvas:", err);
+          canvas2dCtx = init2DFallback();
+        }
+      } else {
+        canvas2dCtx = init2DFallback();
+      }
+
+      document.getElementById("btn-reset-view").addEventListener("click", () => {
+        if (threeCtx) {
+          threeCtx.orbit.theta = 0.62;
+          threeCtx.orbit.phi = 1.06;
+          threeCtx.orbit.radius = 4.85;
+          threeCtx.updateCamera();
+        }
+      });
+
+      function renderThreeScene(now) {
+        const t = threeCtx;
+        t.robotRoot.position.set(robotSim.x, 0, robotSim.z);
+        t.robotRoot.rotation.y = robotSim.yaw;
+
+        // Status LED color
+        if (appState.estop) {
+          const flash = Math.sin(now * 0.015) > 0 ? 0xef4444 : 0x7f1d1d;
+          t.ledMat.color.setHex(flash);
+          t.ledMat.emissive.setHex(flash);
+        } else if (appState.robotState === "EXECUTING") {
+          t.ledMat.color.setHex(0x10b981);
+          t.ledMat.emissive.setHex(0x10b981);
+        } else {
+          t.ledMat.color.setHex(0x38bdf8);
+          t.ledMat.emissive.setHex(0x38bdf8);
+        }
+
+        // Solve 2-link analytical IK
+        const ik = solve2LinkIK(robotSim.eeLocal.r, robotSim.eeLocal.y);
+        const pShoulder = new THREE.Vector3(0, 1.08, 0.14);
+        const pElbow = new THREE.Vector3(0, ik.elbowPos.y, ik.elbowPos.r);
+        const pWrist = new THREE.Vector3(0, ik.wristPos.y, ik.wristPos.r);
+
+        t.alignCylinder(t.upperArmMesh, pShoulder, pElbow);
+        t.elbowJoint.position.copy(pElbow);
+        t.alignCylinder(t.forearmMesh, pElbow, pWrist);
+        t.wristGroup.position.copy(pWrist);
+
+        const jawOffset = 0.032 + robotSim.gripperOpen * 0.042;
+        t.fingerL.position.x = -jawOffset;
+        t.fingerR.position.x = jawOffset;
+
+        // Compute world gripper position for held book
+        t.robotRoot.updateMatrixWorld(true);
+        const gripWorld = new THREE.Vector3(0, 0, 0.095).applyMatrix4(t.wristGroup.matrixWorld);
+
+        for (const book of appState.books) {
+          const mesh = t.bookMeshes[book.id];
+          if (!mesh) continue;
+          if (book.id === robotSim.heldBookId) {
+            mesh.position.copy(gripWorld);
+            mesh.rotation.set(0, robotSim.yaw, 0);
+          } else if (book.location === "table") {
+            mesh.position.set(book.position.x, book.position.y + 0.01, book.position.z);
+            mesh.rotation.set(-Math.PI / 2, 0.12 * (book.table_slot - 2.5), 0);
+          } else {
+            mesh.position.set(book.position.x, book.position.y, book.position.z);
+            mesh.rotation.set(0, 0, 0);
+          }
+        }
+
+        t.renderer.render(t.scene, t.camera);
+      }
+
+      function render2DFallbackScene() {
+        const { canvas, ctx } = canvas2dCtx;
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = "#0b1220";
+        ctx.fillRect(0, 0, w, h);
+
+        const cx = w * 0.5;
+        const cy = h * 0.56;
+        const scale = Math.min(w, h) * 0.17;
+        const iso = (x, y, z) => ({
+          sx: cx + (x - z * 0.52) * scale,
+          sy: cy + (z * 0.42 - y * 0.95) * scale,
+        });
+
+        // Draw bookshelf tiers
+        for (const tid of [1, 2, 3]) {
+          const y = SHELF_TIERS[tid].y;
+          const p1 = iso(-1.0, y, -1.55);
+          const p2 = iso(1.0, y, -1.55);
+          ctx.strokeStyle = "#475569";
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.moveTo(p1.sx, p1.sy);
+          ctx.lineTo(p2.sx, p2.sy);
+          ctx.stroke();
+          ctx.fillStyle = "#94a3b8";
+          ctx.font = "bold 12px monospace";
+          ctx.fillText(SHELF_TIERS[tid].label, p1.sx - 110, p1.sy + 4);
+        }
+
+        // Sorting table
+        const t1 = iso(-1.05, 0.72, 1.63);
+        const t2 = iso(1.05, 0.72, 1.63);
+        ctx.strokeStyle = "#9a6b42";
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.moveTo(t1.sx, t1.sy);
+        ctx.lineTo(t2.sx, t2.sy);
+        ctx.stroke();
+
+        // Robot
+        const rp = iso(robotSim.x, 0.5, robotSim.z);
+        ctx.fillStyle = appState.estop ? "#ef4444" : "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(rp.sx, rp.sy, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("BOT", rp.sx, rp.sy + 4);
+
+        // Books
+        for (const book of appState.books) {
+          const bp = book.id === robotSim.heldBookId
+            ? { sx: rp.sx + 26, sy: rp.sy - 16 }
+            : iso(book.position.x, book.position.y, book.position.z);
+          ctx.fillStyle = book.hex_color;
+          ctx.fillRect(bp.sx - 12, bp.sy - 18, 24, 30);
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 9px sans-serif";
+          ctx.fillText(book.category.slice(0, 3), bp.sx, bp.sy);
+        }
+      }
+
+      // Main animation loop + FPS counter
+      let lastFrame = performance.now();
+      let fpsFrames = 0;
+      let fpsLast = performance.now();
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, (now - lastFrame) / 1000);
+        lastFrame = now;
+
+        updateRobotPhysics(dt);
+        if (rendererMode === "3d" && threeCtx) renderThreeScene(now);
+        else if (canvas2dCtx) render2DFallbackScene();
+
+        fpsFrames++;
+        if (now - fpsLast >= 500) {
+          const fps = Math.round((fpsFrames * 1000) / (now - fpsLast));
+          document.getElementById("fps-text").textContent = `${fps} FPS`;
+          fpsFrames = 0;
+          fpsLast = now;
+        }
+      }
+      requestAnimationFrame(animate);
+
+      // =========================================================================
+      // 5. UI Helpers & Streaming Trace Renderer
+      // =========================================================================
+      const timelineEl = document.getElementById("timeline");
+      const traceCounterEl = document.getElementById("trace-counter");
+      let traceCount = 0;
+
+      function updateStatusHUD() {
+        const onTable = appState.books.filter((b) => b.location === "table").length;
+        const onShelf = appState.books.filter((b) => b.location === "shelf").length;
+        document.getElementById("hud-books").textContent = `Table: ${onTable} · Shelf: ${onShelf}`;
+        document.getElementById("hud-gripper").textContent = robotSim.heldBookId
+          ? `Gripper: HOLDING (${robotSim.heldBookId})`
+          : "Gripper: OPEN";
+
+        const stateBadge = document.getElementById("state-badge");
+        const stateText = document.getElementById("state-text");
+        const estopBtn = document.getElementById("btn-estop");
+        const estopBanner = document.getElementById("estop-banner");
+
+        stateBadge.classList.remove("state-idle", "state-exec", "state-estop");
+        if (appState.estop) {
+          stateBadge.classList.add("state-estop");
+          stateText.textContent = "E-STOP LATCHED";
+          estopBtn.classList.add("latched");
+          estopBtn.innerHTML = "&#x2714; RELEASE E-STOP";
+          estopBanner.classList.add("visible");
+        } else if (appState.robotState === "EXECUTING") {
+          stateBadge.classList.add("state-exec");
+          stateText.textContent = "EXECUTING";
+          estopBtn.classList.remove("latched");
+          estopBtn.innerHTML = "&#x26D4; EMERGENCY STOP";
+          estopBanner.classList.remove("visible");
+        } else {
+          stateBadge.classList.add("state-idle");
+          stateText.textContent = "IDLE";
+          estopBtn.classList.remove("latched");
+          estopBtn.innerHTML = "&#x26D4; EMERGENCY STOP";
+          estopBanner.classList.remove("visible");
+        }
+      }
+
+      function clearTimeline() {
+        timelineEl.innerHTML = "";
+        traceCount = 0;
+        traceCounterEl.textContent = "0 steps";
+      }
+
+      function addTraceCard(tag, tagClass, body, latencyMs, status = "active") {
+        if (traceCount === 0) timelineEl.innerHTML = "";
+        traceCount++;
+        traceCounterEl.textContent = `${traceCount} events`;
+
+        const card = document.createElement("div");
+        card.className = `trace-card ${status}`;
+        const statusIcon = status === "done"
+          ? `<span class="trace-check">&#x2713;</span>`
+          : status === "error"
+            ? `<span style="color:#f87171;">&#x2717;</span>`
+            : `<span class="trace-spinner">&#x25CF;</span>`;
+
+        card.innerHTML = `
+          <div class="trace-head">
+            <span class="trace-tag ${tagClass}">${tag}</span>
+            <span class="trace-meta">
+              <span>${latencyMs !== undefined ? `${latencyMs} ms` : ""}</span>
+              <span class="status-slot">${statusIcon}</span>
+            </span>
+          </div>
+          <div class="trace-body">${body}</div>
+        `;
+        timelineEl.appendChild(card);
+        timelineEl.scrollTop = timelineEl.scrollHeight;
+        return card;
+      }
+
+      function markCardDone(card, extraMs) {
+        if (!card) return;
+        card.classList.remove("active");
+        card.classList.add("done");
+        const slot = card.querySelector(".status-slot");
+        if (slot) slot.innerHTML = `<span class="trace-check">&#x2713;</span>`;
+        if (extraMs !== undefined) {
+          const meta = card.querySelector(".trace-meta span:first-child");
+          if (meta) meta.textContent = `${extraMs} ms`;
+        }
+      }
+
+      function sleep(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      async function waitForMotion(durationMs, token) {
+        const end = performance.now() + durationMs;
+        while (performance.now() < end) {
+          if (appState.estop || token !== appState.runToken) return false;
+          await sleep(25);
+        }
+        return !appState.estop && token === appState.runToken;
+      }
+
+      // =========================================================================
+      // 6. Physical Step Animation (shared by Backend SSE & Local Sandbox)
+      // =========================================================================
+      async function animateToolStep(step, token) {
+        const tool = step.tool;
+        const args = step.args || {};
+
+        if (tool === "reset_scene") {
+          resetLocalWorld();
+          robotSim.heldBookId = null;
+          pushControlCommand({ x: 0, z: 0.15, yaw: 0, eeY: 1.05, eeR: 0.34, gripper: 1.0 });
+          updateStatusHUD();
+          return await waitForMotion(500, token);
+        }
+
+        if (tool === "navigate_to") {
+          const wp = WAYPOINTS[args.target] || WAYPOINTS.home;
+          const tx = args.x !== undefined ? Math.max(-0.85, Math.min(0.85, args.x)) : wp.x;
+          pushControlCommand({ x: tx, z: wp.z, yaw: wp.yaw, eeY: 1.12, eeR: 0.36 });
+          return await waitForMotion(620 + appState.latencyMs * 1.4, token);
+        }
+
+        if (tool === "pick_book") {
+          const book = appState.books.find((b) => b.id === args.book_id);
+          if (!book) return true;
+          // Reach toward book
+          const reachY = book.location === "table" ? 0.84 : book.position.y;
+          pushControlCommand({ x: Math.max(-0.85, Math.min(0.85, book.position.x)), eeY: reachY, eeR: 0.72, gripper: 1.0 });
+          if (!(await waitForMotion(420, token))) return false;
+          // Close gripper & attach book
+          pushControlCommand({ gripper: 0.0 });
+          if (!(await waitForMotion(220, token))) return false;
+          if (book.location === "shelf" && book.shelf_tier !== null && book.shelf_slot !== null) {
+            appState.shelfSlots[`${book.shelf_tier}:${book.shelf_slot}`] = null;
+          }
+          book.location = "gripper";
+          book.shelf_tier = null;
+          book.shelf_slot = null;
+          robotSim.heldBookId = book.id;
+          appState.heldBookId = book.id;
+          updateStatusHUD();
+          // Lift book safely
+          pushControlCommand({ eeY: 1.24, eeR: 0.42 });
+          return await waitForMotion(340, token);
+        }
+
+        if (tool === "place_on_shelf") {
+          const tier = Number(args.tier);
+          const slot = Number(args.slot);
+          const pos = shelfSlotPos(tier, slot);
+          // Extend arm to shelf slot
+          pushControlCommand({ x: Math.max(-0.85, Math.min(0.85, pos.x)), eeY: pos.y + 0.02, eeR: 0.76 });
+          if (!(await waitForMotion(460, token))) return false;
+          // Release book onto shelf
+          pushControlCommand({ gripper: 1.0 });
+          if (!(await waitForMotion(200, token))) return false;
+
+          const book = appState.books.find((b) => b.id === robotSim.heldBookId);
+          if (book) {
+            book.location = "shelf";
+            book.shelf_tier = tier;
+            book.shelf_slot = slot;
+            book.position = { ...pos };
+            appState.shelfSlots[`${tier}:${slot}`] = book.id;
+          }
+          robotSim.heldBookId = null;
+          appState.heldBookId = null;
+          updateStatusHUD();
+          // Retract arm
+          pushControlCommand({ eeY: 1.10, eeR: 0.36 });
+          return await waitForMotion(320, token);
+        }
+
+        if (tool === "verify_shelf") {
+          pushControlCommand({ x: 0.0, z: 0.15, yaw: 0.0, eeY: 1.05, eeR: 0.34, gripper: 1.0 });
+          return await waitForMotion(450, token);
+        }
+
+        return true;
+      }
+
+      // =========================================================================
+      // 7. Mission Execution (Backend SSE vs Standalone Browser Sandbox)
+      // =========================================================================
+      async function runMission(instruction) {
+        const text = instruction.trim();
+        if (!text) return;
+
+        if (appState.estop) {
+          addTraceCard("E-STOP BLOCKED", "error", "Emergency Stop is latched. Click RELEASE E-STOP to resume.", 0, "error");
+          return;
+        }
+
+        const token = ++appState.runToken;
+        appState.busy = true;
+        appState.robotState = "EXECUTING";
+        document.getElementById("btn-send").disabled = true;
+        clearTimeline();
+        updateStatusHUD();
+
+        try {
+          if (appState.backendConnected) {
+            await runBackendMission(text, token);
+          } else {
+            await runSandboxMission(text, token);
+          }
+        } catch (err) {
+          addTraceCard("ERROR", "error", String(err.message || err), 0, "error");
+        } finally {
+          if (token === appState.runToken) {
+            appState.busy = false;
+            if (!appState.estop) appState.robotState = "IDLE";
+            document.getElementById("btn-send").disabled = false;
+            updateStatusHUD();
+          }
+        }
+      }
+
+      async function runSandboxMission(instruction, token) {
+        const t0 = performance.now();
+        const onTable = appState.books.filter((b) => b.location === "table").length;
+        const onShelf = appState.books.filter((b) => b.location === "shelf").length;
+
+        const cPerceive = addTraceCard(
+          "[Perceive]", "perceive",
+          `Scanned 3D scene: ${appState.books.length} books (${onTable} on table, ${onShelf} on shelves).`,
+          Math.round(8 + appState.latencyMs * 0.4), "active"
+        );
+        if (!(await waitForMotion(220 + appState.latencyMs, token))) return;
+        markCardDone(cPerceive);
+
+        const steps = planOfflineJS(instruction);
+        const cPlan = addTraceCard(
+          "[Plan]", "plan",
+          `Generated ${steps.length}-step embodied action plan for "${instruction}".`,
+          Math.round(14 + appState.latencyMs * 0.6), "active"
+        );
+        if (!(await waitForMotion(240 + appState.latencyMs, token))) return;
+        markCardDone(cPlan);
+
+        for (const step of steps) {
+          if (appState.estop || token !== appState.runToken) {
+            addTraceCard("HALTED", "error", "Execution aborted due to Emergency Stop.", 0, "error");
+            return;
+          }
+          const tStep = performance.now();
+          const tag = step.tool === "verify_shelf" ? "[Verify]" : `[Tool: ${step.tool}]`;
+          const cls = step.tool === "verify_shelf" ? "verify" : "";
+          const card = addTraceCard(tag, cls, step.summary, appState.latencyMs, "active");
+          const ok = await animateToolStep(step, token);
+          if (!ok) {
+            addTraceCard("HALTED", "error", "Motion halted mid-step by Emergency Stop.", 0, "error");
+            return;
+          }
+          markCardDone(card, Math.round(performance.now() - tStep));
+        }
+
+        addTraceCard(
+          "[Done]", "verify",
+          `Mission complete in ${((performance.now() - t0) / 1000).toFixed(1)}s.`,
+          Math.round(performance.now() - t0), "done"
+        );
+      }
+
+      async function runBackendMission(instruction, token) {
+        const resp = await fetch("/api/plan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ instruction }),
+        });
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({ error: resp.statusText }));
+          throw new Error(errData.error || `HTTP ${resp.status}`);
+        }
+
+        const rawText = await resp.text();
+        const events = parseSSE(rawText);
+
+        for (const ev of events) {
+          if (appState.estop || token !== appState.runToken) {
+            addTraceCard("HALTED", "error", "Execution halted by Emergency Stop.", 0, "error");
+            return;
+          }
+          if (ev.event === "perceive") {
+            const c = addTraceCard("[Perceive]", "perceive", ev.data.summary, ev.data.latency_ms, "done");
+            await waitForMotion(180, token);
+            markCardDone(c);
+          } else if (ev.event === "plan") {
+            const c = addTraceCard(
+              "[Plan]", "plan",
+              `[${ev.data.mode}] Planned ${ev.data.step_count} steps for "${ev.data.instruction}".`,
+              ev.data.latency_ms, "done"
+            );
+            await waitForMotion(200, token);
+            markCardDone(c);
+          } else if (ev.event === "tool_call") {
+            const tStep = performance.now();
+            const tag = ev.data.tool === "verify_shelf" ? "[Verify]" : `[Tool: ${ev.data.tool}]`;
+            const cls = ev.data.tool === "verify_shelf" ? "verify" : "";
+            const card = addTraceCard(tag, cls, ev.data.summary, ev.data.latency_ms, "active");
+            const ok = await animateToolStep({ tool: ev.data.tool, args: ev.data.args }, token);
+            if (!ok) {
+              addTraceCard("HALTED", "error", "Motion halted mid-step by Emergency Stop.", 0, "error");
+              return;
+            }
+            markCardDone(card, Math.round(performance.now() - tStep));
+          } else if (ev.event === "error") {
+            addTraceCard("ERROR", "error", ev.data.error || "Planner error", 0, "error");
+            return;
+          } else if (ev.event === "done") {
+            syncFromBackendScene(ev.data.scene);
+            updateStatusHUD();
+            addTraceCard("[Done]", "verify", `Backend mission complete (${ev.data.total_steps} steps).`, ev.data.total_latency_ms, "done");
+          }
+        }
+      }
+
+      function parseSSE(text) {
+        const out = [];
+        const blocks = text.split(/\n\n+/);
+        for (const block of blocks) {
+          if (!block.trim()) continue;
+          let event = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (dataStr) {
+            try { out.push({ event, data: JSON.parse(dataStr) }); } catch (_) {}
+          }
+        }
+        return out;
+      }
+
+      // =========================================================================
+      // 8. Wire Controls & Backend Discovery
+      // =========================================================================
+      document.getElementById("prompt-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const input = document.getElementById("prompt-input");
+        if (input.value.trim()) runMission(input.value);
+      });
+
+      document.querySelectorAll(".chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const prompt = chip.getAttribute("data-prompt");
+          document.getElementById("prompt-input").value = prompt;
+          runMission(prompt);
+        });
+      });
+
+      document.getElementById("btn-reset").addEventListener("click", async () => {
+        appState.runToken++;
+        appState.busy = false;
+        document.getElementById("btn-send").disabled = false;
+        if (appState.backendConnected) {
+          try {
+            const r = await fetch("/api/reset", { method: "POST" });
+            const d = await r.json();
+            syncFromBackendScene(d.scene);
+          } catch (_) {
+            resetLocalWorld();
+          }
+        } else {
+          resetLocalWorld();
+        }
+        robotSim.heldBookId = null;
+        robotSim.commandQueue.length = 0;
+        robotSim.targetX = 0; robotSim.targetZ = 0.15; robotSim.targetYaw = 0;
+        robotSim.eeTarget = { y: 1.05, r: 0.34 };
+        robotSim.gripperTarget = 1.0;
+        clearTimeline();
+        addTraceCard("[Reset]", "perceive", "Scene reset: all 6 books returned to sorting table.", 1, "done");
+        updateStatusHUD();
+      });
+
+      document.getElementById("btn-estop").addEventListener("click", async () => {
+        const nextActive = !appState.estop;
+        if (nextActive) appState.runToken++;
+        if (appState.backendConnected) {
+          try {
+            const r = await fetch("/api/estop", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ active: nextActive }),
+            });
+            const d = await r.json();
+            appState.estop = Boolean(d.estop);
+          } catch (_) {
+            appState.estop = nextActive;
+          }
+        } else {
+          appState.estop = nextActive;
+        }
+        appState.robotState = appState.estop ? "E_STOP_LATCHED" : "IDLE";
+        if (appState.estop) {
+          robotSim.commandQueue.length = 0;
+          addTraceCard("[E-STOP]", "error", "Emergency Stop LATCHED — immediate damped halt engaged.", 0, "error");
+        } else {
+          addTraceCard("[E-STOP]", "verify", "Emergency Stop RELEASED — robot ready for commands.", 0, "done");
+        }
+        document.getElementById("btn-send").disabled = false;
+        updateStatusHUD();
+      });
+
+      const latencySlider = document.getElementById("latency-slider");
+      latencySlider.addEventListener("input", () => {
+        appState.latencyMs = Number(latencySlider.value);
+        document.getElementById("latency-val").textContent = `${appState.latencyMs} ms`;
+      });
+
+      const btnDrop = document.getElementById("policy-drop");
+      const btnFifo = document.getElementById("policy-fifo");
+      btnDrop.addEventListener("click", () => {
+        appState.policyMode = "DropOldest";
+        btnDrop.classList.add("active");
+        btnFifo.classList.remove("active");
+      });
+      btnFifo.addEventListener("click", () => {
+        appState.policyMode = "FIFO";
+        btnFifo.classList.add("active");
+        btnDrop.classList.remove("active");
+      });
+
+      async function detectBackend() {
+        const modeBadge = document.getElementById("mode-badge");
+        const modeText = document.getElementById("mode-badge-text");
+        if (window.location.protocol === "file:") {
+          updateStatusHUD();
+          return;
+        }
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 1400);
+          const resp = await fetch("/api/health", { signal: ctrl.signal });
+          clearTimeout(timer);
+          if (resp.ok) {
+            const health = await resp.json();
+            if (health && health.status === "ok") {
+              appState.backendConnected = true;
+              appState.backendMode = health.mode || "local_planner";
+              modeBadge.classList.remove("sandbox");
+              modeBadge.classList.add("backend");
+              modeText.textContent = `CONNECTED TO BACKEND (${appState.backendMode})`;
+
+              const sceneResp = await fetch("/api/scene");
+              if (sceneResp.ok) {
+                syncFromBackendScene(await sceneResp.json());
+              }
+            }
+          }
+        } catch (_) {
+          // Expected on GitHub Pages static hosting
+        }
+        updateStatusHUD();
+      }
+
+      detectBackend();
+    })();
+  </script>
+</body>
+</html>

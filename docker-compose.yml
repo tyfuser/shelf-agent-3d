@@ -1,0 +1,10 @@
+services:
+  shelf-agent-3d:
+    build: .
+    ports:
+      - "8090:8090"
+    environment:
+      # Optional: configure an OpenAI-compatible endpoint (e.g. OpenAI, Ollama, paged-infer)
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
