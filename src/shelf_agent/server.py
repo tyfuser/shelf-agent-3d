@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,13 +38,18 @@ class ShelfAgentHandler(BaseHTTPRequestHandler):
         # Keep stdout clean in tests and server logs
         pass
 
+    def _send_cors_headers(self) -> None:
+        allowed_origin = os.environ.get("ALLOWED_ORIGIN", "").strip()
+        if allowed_origin:
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -54,6 +60,8 @@ class ShelfAgentHandler(BaseHTTPRequestHandler):
         try:
             length = int(raw_len)
         except ValueError:
+            return None, "Invalid Content-Length header."
+        if length < 0:
             return None, "Invalid Content-Length header."
         if length == 0:
             return {}, None
@@ -70,7 +78,7 @@ class ShelfAgentHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(HTTPStatus.NO_CONTENT)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -159,16 +167,21 @@ class ShelfAgentHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors_headers()
             self.end_headers()
 
-            with self.server.scene_lock:
+            try:
                 for event_name, payload in execute_instruction_stream(
-                    self.server.scene, instruction.strip()
+                    self.server.scene,
+                    instruction.strip(),
+                    scene_lock=self.server.scene_lock,
                 ):
                     chunk = f"event: {event_name}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
                     self.wfile.write(chunk)
                     self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                # Client disconnected mid-stream
+                return
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})

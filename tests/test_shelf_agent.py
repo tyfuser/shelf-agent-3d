@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import math
 import threading
 import urllib.error
 import urllib.request
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+import shelf_agent.planner as planner_mod
 from shelf_agent.planner import (
     _validate_http_url,
+    _validate_plan_steps,
     execute_instruction_stream,
     generate_plan,
 )
@@ -238,3 +243,135 @@ def test_http_plan_sse_stream_and_invalid_payloads(live_server_url: str) -> None
     assert "event: plan" in raw_sse
     assert "event: tool_call" in raw_sse
     assert "event: done" in raw_sse
+
+
+# ---------------------------------------------------------------------------
+# Security, Validation & Concurrency Hardening Tests
+# ---------------------------------------------------------------------------
+
+
+def test_scene_rejects_non_finite_coordinates() -> None:
+    scene = LibraryScene()
+    for bad_x in (float("nan"), float("inf"), float("-inf"), math.nan, True):
+        with pytest.raises(SceneValidationError) as exc:
+            scene.navigate_to("table", x=bad_x)
+        assert exc.value.code == "INVALID_COORDINATE"
+
+
+def test_malformed_llm_step_schema_falls_back_safely(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    scene = LibraryScene()
+
+    bad_payloads: list[dict[str, Any]] = [
+        {"steps": ["not-a-dict"]},
+        {"steps": [{"tool": "rm_rf", "args": {}}]},
+        {"steps": [{"tool": "navigate_to", "args": ["bad", "list"]}]},
+        {"steps": [{"tool": "verify_shelf", "args": {}} for _ in range(33)]},
+        {"steps": []},
+    ]
+
+    class _FakeResp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def read(self, n: int = -1) -> bytes:
+            return self._body[:n] if n >= 0 else self._body
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    for payload in bad_payloads:
+        envelope = {"choices": [{"message": {"content": json.dumps(payload)}}]}
+        encoded = json.dumps(envelope).encode("utf-8")
+        with patch("urllib.request.urlopen", return_value=_FakeResp(encoded)):
+            mode, steps = generate_plan(scene, "Move the Red Robotics book to Top Shelf")
+        assert mode == "local_planner_fallback"
+        assert len(steps) > 0
+        assert all(s["tool"] in planner_mod.ALLOWED_TOOLS for s in steps)
+
+    # Also verify _validate_plan_steps directly rejects disallowed tools
+    with pytest.raises(ValueError):
+        _validate_plan_steps([{"tool": "shell_exec", "args": {}}])
+
+
+def test_negative_content_length_rejected(live_server_url: str) -> None:
+    parsed = urllib.parse.urlparse(live_server_url)
+    conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=5)
+    try:
+        conn.putrequest("POST", "/api/plan")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", "-10")
+        conn.endheaders()
+        resp = conn.getresponse()
+        body = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 400
+        assert "Content-Length" in body["error"]
+    finally:
+        conn.close()
+
+
+def test_concurrent_estop_does_not_deadlock_during_llm_plan(
+    live_server_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    llm_entered = threading.Event()
+    release_llm = threading.Event()
+
+    def _slow_llm(scene_snapshot: Any, instruction: str) -> list[dict[str, Any]]:
+        llm_entered.set()
+        assert release_llm.wait(timeout=5.0), "Test timed out waiting to release slow LLM"
+        return [
+            {"tool": "navigate_to", "args": {"target": "table", "x": -0.15}, "summary": "Go to table"},
+            {"tool": "verify_shelf", "args": {}, "summary": "Verify"},
+        ]
+
+    sse_result: dict[str, Any] = {}
+
+    def _run_plan() -> None:
+        req = urllib.request.Request(
+            f"{live_server_url}/api/plan",
+            data=json.dumps({"instruction": "Move the Red Robotics book to Top Shelf"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            sse_result["status"] = resp.status
+            sse_result["body"] = resp.read().decode("utf-8")
+
+    with patch.object(planner_mod, "_plan_with_openai", side_effect=_slow_llm):
+        t = threading.Thread(target=_run_plan, daemon=True)
+        t.start()
+
+        # Wait until /api/plan is blocked inside _plan_with_openai
+        assert llm_entered.wait(timeout=5.0)
+
+        # /api/estop MUST succeed immediately without deadlocking on scene_lock
+        status, estop_resp = _http_json(
+            f"{live_server_url}/api/estop", method="POST", body={"active": True}
+        )
+        assert status == 200
+        assert estop_resp["estop"] is True
+
+        # Unblock the slow LLM call; execution must see E-Stop latched before step 0
+        release_llm.set()
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+
+    assert sse_result["status"] == 200
+    assert "event: error" in sse_result["body"]
+    assert "ESTOP_LATCHED" in sse_result["body"]
+
+
+def test_cors_same_origin_by_default_and_configurable(
+    live_server_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ALLOWED_ORIGIN", raising=False)
+    with urllib.request.urlopen(f"{live_server_url}/api/health", timeout=5) as resp:
+        assert resp.headers.get("Access-Control-Allow-Origin") is None
+
+    monkeypatch.setenv("ALLOWED_ORIGIN", "https://example.com")
+    with urllib.request.urlopen(f"{live_server_url}/api/health", timeout=5) as resp:
+        assert resp.headers.get("Access-Control-Allow-Origin") == "https://example.com"

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -12,6 +14,12 @@ import urllib.request
 from typing import Any, Iterator
 
 from .scene import Book, LibraryScene, SHELF_TIER_META, SceneValidationError
+
+ALLOWED_TOOLS: frozenset[str] = frozenset(
+    {"navigate_to", "pick_book", "place_on_shelf", "verify_shelf", "reset_scene"}
+)
+MAX_PLAN_STEPS: int = 32
+MAX_LLM_RESPONSE_BYTES: int = 1_048_576
 
 CATEGORY_DEFAULT_TIER: dict[str, int] = {
     "AI": 1,
@@ -211,7 +219,46 @@ def _plan_offline(scene: LibraryScene, instruction: str) -> list[dict[str, Any]]
     return steps
 
 
-def _plan_with_openai(scene: LibraryScene, instruction: str) -> list[dict[str, Any]]:
+def _validate_plan_steps(steps: Any) -> list[dict[str, Any]]:
+    """Validate LLM-returned plan steps against allowlisted tools and schema limits."""
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("LLM returned empty or invalid steps list.")
+    if len(steps) > MAX_PLAN_STEPS:
+        raise ValueError(f"LLM returned {len(steps)} steps, exceeding limit of {MAX_PLAN_STEPS}.")
+
+    validated: list[dict[str, Any]] = []
+    for idx, step in enumerate(steps):
+        if not isinstance(step, dict):
+            raise ValueError(f"Step {idx} must be a JSON object.")
+        tool = step.get("tool")
+        if not isinstance(tool, str) or tool not in ALLOWED_TOOLS:
+            raise ValueError(f"Step {idx} specifies invalid or disallowed tool: {tool!r}.")
+        args = step.get("args", {})
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise ValueError(f"Step {idx} 'args' must be a JSON object.")
+        summary = step.get("summary")
+        if summary is not None and not isinstance(summary, str):
+            raise ValueError(f"Step {idx} 'summary' must be a string.")
+        validated.append(
+            {
+                "tool": tool,
+                "args": args,
+                "summary": summary or f"Execute {tool}",
+            }
+        )
+    return validated
+
+
+def _plan_with_openai(
+    scene_or_snapshot: LibraryScene | dict[str, Any], instruction: str
+) -> list[dict[str, Any]]:
+    scene_snapshot = (
+        scene_or_snapshot.to_dict()
+        if isinstance(scene_or_snapshot, LibraryScene)
+        else scene_or_snapshot
+    )
     base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     endpoint = _validate_http_url(f"{base_url}/chat/completions")
     api_key = os.environ.get("OPENAI_API_KEY", "local-no-key")
@@ -232,7 +279,7 @@ def _plan_with_openai(scene: LibraryScene, instruction: str) -> list[dict[str, A
             {
                 "role": "user",
                 "content": json.dumps(
-                    {"instruction": instruction, "scene": scene.to_dict()},
+                    {"instruction": instruction, "scene": scene_snapshot},
                     separators=(",", ":"),
                 ),
             },
@@ -250,59 +297,101 @@ def _plan_with_openai(scene: LibraryScene, instruction: str) -> list[dict[str, A
     )
 
     with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310 - scheme validated above
-        raw = json.loads(resp.read().decode("utf-8"))
+        raw_bytes = resp.read(MAX_LLM_RESPONSE_BYTES + 1)
+        if len(raw_bytes) > MAX_LLM_RESPONSE_BYTES:
+            raise ValueError("LLM response exceeded maximum allowed size.")
+        raw = json.loads(raw_bytes.decode("utf-8"))
 
     content = raw["choices"][0]["message"]["content"]
     parsed = json.loads(content)
-    steps = parsed.get("steps")
-    if not isinstance(steps, list) or not steps:
-        raise ValueError("LLM returned empty or invalid steps list.")
-    return steps
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM response content must be a JSON object.")
+    return _validate_plan_steps(parsed.get("steps"))
 
 
-def generate_plan(scene: LibraryScene, instruction: str) -> tuple[str, list[dict[str, Any]]]:
+def generate_plan(
+    scene: LibraryScene,
+    instruction: str,
+    *,
+    scene_snapshot: dict[str, Any] | None = None,
+    scene_lock: threading.Lock | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     """Generate a structured list of robot tool calls for the instruction."""
+    lock_ctx = scene_lock if scene_lock is not None else contextlib.nullcontext()
     mode = planner_mode()
     if mode == "openai_llm":
+        if scene_snapshot is None:
+            with lock_ctx:
+                scene_snapshot = scene.to_dict()
         try:
-            return "openai_llm", _plan_with_openai(scene, instruction)
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError):
-            # Safe fallback to deterministic offline scene-graph planner if external endpoint is unreachable
-            return "local_planner_fallback", _plan_offline(scene, instruction)
-    return "local_planner", _plan_offline(scene, instruction)
+            # External network call executes WITHOUT holding scene_lock
+            return "openai_llm", _plan_with_openai(scene_snapshot, instruction)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ValueError,
+            KeyError,
+            TypeError,
+            IndexError,
+            json.JSONDecodeError,
+        ):
+            # Safe fallback to deterministic offline scene-graph planner if external endpoint is unreachable/malformed
+            with lock_ctx:
+                return "local_planner_fallback", _plan_offline(scene, instruction)
+    with lock_ctx:
+        return "local_planner", _plan_offline(scene, instruction)
 
 
 def execute_instruction_stream(
-    scene: LibraryScene, instruction: str
+    scene: LibraryScene,
+    instruction: str,
+    *,
+    scene_lock: threading.Lock | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Plan and execute an instruction against `scene`, yielding (event_type, payload) tuples."""
+    lock_ctx = scene_lock if scene_lock is not None else contextlib.nullcontext()
     t0 = time.perf_counter()
-    if scene.robot.estop:
+
+    # 1. Perceive scene under lock, then release before yielding or planning
+    with lock_ctx:
+        if scene.robot.estop:
+            estop_snap = scene.to_dict()
+            estop_latched = True
+        else:
+            estop_latched = False
+            on_table = sum(1 for b in scene.books.values() if b.location == "table")
+            on_shelf = sum(1 for b in scene.books.values() if b.location == "shelf")
+            total_books = len(scene.books)
+            initial_snapshot = scene.to_dict()
+
+    if estop_latched:
         yield (
             "error",
             {
                 "code": "ESTOP_LATCHED",
                 "error": "Emergency Stop is latched. Release E-Stop to execute commands.",
-                "scene": scene.to_dict(),
+                "scene": estop_snap,
             },
         )
         return
 
-    # 1. Perceive scene
-    on_table = sum(1 for b in scene.books.values() if b.location == "table")
-    on_shelf = sum(1 for b in scene.books.values() if b.location == "shelf")
     yield (
         "perceive",
         {
-            "summary": f"Perceived {len(scene.books)} books ({on_table} on table, {on_shelf} on shelves).",
+            "summary": f"Perceived {total_books} books ({on_table} on table, {on_shelf} on shelves).",
             "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-            "scene": scene.to_dict(),
+            "scene": initial_snapshot,
         },
     )
 
-    # 2. Plan
+    # 2. Plan WITHOUT holding scene_lock during any external LLM network I/O
     t_plan = time.perf_counter()
-    used_mode, steps = generate_plan(scene, instruction)
+    used_mode, steps = generate_plan(
+        scene,
+        instruction,
+        scene_snapshot=initial_snapshot,
+        scene_lock=scene_lock,
+    )
     yield (
         "plan",
         {
@@ -314,41 +403,57 @@ def execute_instruction_stream(
         },
     )
 
-    # 3. Execute tool calls sequentially with physical validation
+    # 3. Execute tool calls sequentially, re-acquiring scene_lock per step and checking E-Stop
     for idx, step in enumerate(steps):
         t_step = time.perf_counter()
         tool = step.get("tool", "")
         args = step.get("args") or {}
         summary = step.get("summary") or f"Execute {tool}"
-        try:
-            if tool == "navigate_to":
-                result = scene.navigate_to(
-                    target=str(args.get("target", "home")),
-                    x=args.get("x"),
-                )
-            elif tool == "pick_book":
-                result = scene.pick_book(str(args["book_id"]))
-            elif tool == "place_on_shelf":
-                result = scene.place_on_shelf(int(args["tier"]), int(args["slot"]))
-            elif tool == "verify_shelf":
-                result = scene.verify_shelf()
-            elif tool == "reset_scene":
-                result = {"reset": True}
-                scene.reset()
-            else:
-                raise SceneValidationError(f"Unknown tool '{tool}'.", code="UNKNOWN_TOOL")
-        except (SceneValidationError, KeyError, TypeError, ValueError) as exc:
-            code = getattr(exc, "code", "EXECUTION_ERROR")
-            yield (
-                "error",
-                {
+
+        error_payload: dict[str, Any] | None = None
+        result: dict[str, Any] = {}
+        step_snapshot: dict[str, Any] = {}
+
+        with lock_ctx:
+            if scene.robot.estop:
+                error_payload = {
                     "step_index": idx,
                     "tool": tool,
-                    "code": code,
-                    "error": str(exc),
+                    "code": "ESTOP_LATCHED",
+                    "error": "Emergency Stop is latched. Execution halted.",
                     "scene": scene.to_dict(),
-                },
-            )
+                }
+            else:
+                try:
+                    if tool == "navigate_to":
+                        result = scene.navigate_to(
+                            target=str(args.get("target", "home")),
+                            x=args.get("x"),
+                        )
+                    elif tool == "pick_book":
+                        result = scene.pick_book(str(args["book_id"]))
+                    elif tool == "place_on_shelf":
+                        result = scene.place_on_shelf(int(args["tier"]), int(args["slot"]))
+                    elif tool == "verify_shelf":
+                        result = scene.verify_shelf()
+                    elif tool == "reset_scene":
+                        result = {"reset": True}
+                        scene.reset()
+                    else:
+                        raise SceneValidationError(f"Unknown tool '{tool}'.", code="UNKNOWN_TOOL")
+                    step_snapshot = scene.to_dict()
+                except (SceneValidationError, KeyError, TypeError, ValueError) as exc:
+                    code = getattr(exc, "code", "EXECUTION_ERROR")
+                    error_payload = {
+                        "step_index": idx,
+                        "tool": tool,
+                        "code": code,
+                        "error": str(exc),
+                        "scene": scene.to_dict(),
+                    }
+
+        if error_payload is not None:
+            yield ("error", error_payload)
             return
 
         yield (
@@ -360,9 +465,12 @@ def execute_instruction_stream(
                 "summary": summary,
                 "result": result,
                 "latency_ms": round((time.perf_counter() - t_step) * 1000, 1),
-                "scene": scene.to_dict(),
+                "scene": step_snapshot,
             },
         )
+
+    with lock_ctx:
+        final_snapshot = scene.to_dict()
 
     yield (
         "done",
@@ -370,6 +478,6 @@ def execute_instruction_stream(
             "mode": used_mode,
             "total_steps": len(steps),
             "total_latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-            "scene": scene.to_dict(),
+            "scene": final_snapshot,
         },
     )

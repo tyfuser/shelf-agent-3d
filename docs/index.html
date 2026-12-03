@@ -277,6 +277,11 @@
       color: var(--text-0);
       background: rgba(56, 189, 248, 0.14);
     }
+    .chip:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
 
     /* Timeline */
     .timeline-wrap {
@@ -722,6 +727,7 @@
           id, title, short_label, category, color, hex_color,
           location: "table",
           table_slot: tslot,
+          home_table_slot: tslot,
           shelf_tier: null,
           shelf_slot: null,
           position: { ...TABLE_SLOTS[tslot] },
@@ -760,7 +766,13 @@
       function syncFromBackendScene(sceneData) {
         if (!sceneData) return;
         if (Array.isArray(sceneData.books)) {
-          appState.books = sceneData.books.map((b) => ({ ...b, position: { ...b.position } }));
+          appState.books = sceneData.books.map((b, idx) => {
+            const parsedSlot = Number(String(b.id || "").replace("book_", "")) - 1;
+            const homeSlot = Number.isInteger(b.table_slot)
+              ? b.table_slot
+              : (parsedSlot >= 0 && parsedSlot < TABLE_SLOTS.length ? parsedSlot : idx % TABLE_SLOTS.length);
+            return { ...b, home_table_slot: homeSlot, position: { ...b.position } };
+          });
         }
         if (Array.isArray(sceneData.shelves)) {
           appState.shelfSlots = {};
@@ -942,11 +954,20 @@
         return diff;
       }
 
+      function pinRobotTargetsToCurrent() {
+        robotSim.commandQueue.length = 0;
+        robotSim.targetX = robotSim.x;
+        robotSim.targetZ = robotSim.z;
+        robotSim.targetYaw = robotSim.yaw;
+        robotSim.eeTarget = { y: robotSim.eeLocal.y, r: robotSim.eeLocal.r };
+        robotSim.gripperTarget = robotSim.gripperOpen;
+      }
+
       function updateRobotPhysics(dt) {
         stepControlQueue(performance.now());
 
         if (appState.estop) {
-          // Immediate damped halt!
+          // Immediate damped halt + continuously pin targets so releasing E-Stop never lurches
           const damp = Math.exp(-16 * dt);
           robotSim.vx *= damp;
           robotSim.vz *= damp;
@@ -954,6 +975,12 @@
           robotSim.x += robotSim.vx * dt;
           robotSim.z += robotSim.vz * dt;
           robotSim.yaw += robotSim.vyaw * dt;
+          robotSim.targetX = robotSim.x;
+          robotSim.targetZ = robotSim.z;
+          robotSim.targetYaw = robotSim.yaw;
+          robotSim.eeTarget.y = robotSim.eeLocal.y;
+          robotSim.eeTarget.r = robotSim.eeLocal.r;
+          robotSim.gripperTarget = robotSim.gripperOpen;
           return;
         }
 
@@ -986,12 +1013,12 @@
       function solve2LinkIK(targetR, targetY) {
         const shoulderY = 1.08;
         const shoulderR = 0.14;
-        const L1 = 0.46;
-        const L2 = 0.44;
+        const L1 = 0.50;
+        const L2 = 0.48;
         let dr = targetR - shoulderR;
         let dy = targetY - shoulderY;
         const dist = Math.hypot(dr, dy);
-        const maxReach = L1 + L2 - 0.02;
+        const maxReach = L1 + L2 - 0.02; // 0.96 m
         const minReach = 0.14;
         const clamped = Math.max(minReach, Math.min(maxReach, dist));
         if (dist > 1e-5) {
@@ -1155,7 +1182,8 @@
         const slotMarkerMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32 });
         for (const tierId of [1, 2, 3]) {
           const meta = SHELF_TIERS[tierId];
-          const plankY = meta.y - 0.12;
+          // Book height=0.23 (half=0.115), plank thickness=0.045 (half=0.0225) -> plank top flush at meta.y - 0.115
+          const plankY = meta.y - 0.1375;
           const plank = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.045, 0.42), shelfWood);
           plank.position.set(0, plankY, -1.55);
           plank.castShadow = true;
@@ -1175,7 +1203,7 @@
           for (const sx of SHELF_SLOT_XS) {
             const marker = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.22), slotMarkerMat);
             marker.rotation.x = -Math.PI / 2;
-            marker.position.set(sx, plankY + 0.025, SHELF_Z);
+            marker.position.set(sx, plankY + 0.0235, SHELF_Z);
             shelfGroup.add(marker);
           }
         }
@@ -1190,6 +1218,7 @@
           const pageMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.85 });
           const geo = new THREE.BoxGeometry(0.15, 0.23, 0.055);
           const mesh = new THREE.Mesh(geo, [sideMat, pageMat, pageMat, pageMat, coverMat, coverMat]);
+          mesh.rotation.order = "YXZ";
           mesh.castShadow = true;
           mesh.receiveShadow = true;
           scene.add(mesh);
@@ -1237,29 +1266,32 @@
         torso.castShadow = true;
         robotRoot.add(torso);
 
-        // Head + camera visor
+        // Head + camera visor (grouped for subtle idle scan)
+        const headGroup = new THREE.Group();
+        headGroup.position.set(0, 1.31, 0.02);
+        robotRoot.add(headGroup);
+
         const head = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.17, 0.19), bodyWhite);
-        head.position.set(0, 1.31, 0.02);
         head.castShadow = true;
-        robotRoot.add(head);
+        headGroup.add(head);
 
         const visor = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.065, 0.03), ledMat);
-        visor.position.set(0, 1.31, 0.115);
-        robotRoot.add(visor);
+        visor.position.set(0, 0, 0.095);
+        headGroup.add(visor);
 
-        // 2-Link Articulated Arm (upper arm, forearm, wrist + parallel gripper)
+        // 2-Link Articulated Arm (upper arm L1=0.50, forearm L2=0.48, wrist + parallel gripper)
         const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 14), jointMat);
         shoulderJoint.position.set(0, 1.08, 0.14);
         robotRoot.add(shoulderJoint);
 
-        const upperArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.46, 12), bodyWhite);
+        const upperArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.50, 12), bodyWhite);
         upperArmMesh.castShadow = true;
         robotRoot.add(upperArmMesh);
 
         const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.044, 14, 14), jointMat);
         robotRoot.add(elbowJoint);
 
-        const forearmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 0.44, 12), bodyDark);
+        const forearmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 0.48, 12), bodyDark);
         forearmMesh.castShadow = true;
         robotRoot.add(forearmMesh);
 
@@ -1320,7 +1352,7 @@
 
         return {
           scene, camera, renderer, orbit, updateCamera,
-          robotRoot, ledMat, upperArmMesh, elbowJoint, forearmMesh,
+          robotRoot, headGroup, ledMat, upperArmMesh, elbowJoint, forearmMesh,
           wristGroup, fingerL, fingerR, bookMeshes, alignCylinder,
         };
       }
@@ -1379,6 +1411,13 @@
           t.ledMat.emissive.setHex(0x38bdf8);
         }
 
+        // Subtle idle visor head-scan motion so the scene feels alive on arrival
+        if (!appState.estop && appState.robotState === "IDLE") {
+          t.headGroup.rotation.y = Math.sin(now * 0.0012) * 0.24;
+        } else {
+          t.headGroup.rotation.y *= 0.88;
+        }
+
         // Solve 2-link analytical IK
         const ik = solve2LinkIK(robotSim.eeLocal.r, robotSim.eeLocal.y);
         const pShoulder = new THREE.Vector3(0, 1.08, 0.14);
@@ -1405,8 +1444,10 @@
             mesh.position.copy(gripWorld);
             mesh.rotation.set(0, robotSim.yaw, 0);
           } else if (book.location === "table") {
-            mesh.position.set(book.position.x, book.position.y + 0.01, book.position.z);
-            mesh.rotation.set(-Math.PI / 2, 0.12 * (book.table_slot - 2.5), 0);
+            // Table top at y=0.76, book thickness=0.055 (half=0.0275) -> flush at y=0.7875
+            mesh.position.set(book.position.x, 0.7875, book.position.z);
+            const slotIdx = book.table_slot !== null && book.table_slot !== undefined ? book.table_slot : 0;
+            mesh.rotation.set(-Math.PI / 2, 0.12 * (slotIdx - 2.5), 0);
           } else {
             mesh.position.set(book.position.x, book.position.y, book.position.z);
             mesh.rotation.set(0, 0, 0);
@@ -1531,52 +1572,87 @@
           stateBadge.classList.add("state-estop");
           stateText.textContent = "E-STOP LATCHED";
           estopBtn.classList.add("latched");
-          estopBtn.innerHTML = "&#x2714; RELEASE E-STOP";
+          estopBtn.textContent = "\u2714 RELEASE E-STOP";
           estopBanner.classList.add("visible");
         } else if (appState.robotState === "EXECUTING") {
           stateBadge.classList.add("state-exec");
           stateText.textContent = "EXECUTING";
           estopBtn.classList.remove("latched");
-          estopBtn.innerHTML = "&#x26D4; EMERGENCY STOP";
+          estopBtn.textContent = "\u26D4 EMERGENCY STOP";
           estopBanner.classList.remove("visible");
         } else {
           stateBadge.classList.add("state-idle");
           stateText.textContent = "IDLE";
           estopBtn.classList.remove("latched");
-          estopBtn.innerHTML = "&#x26D4; EMERGENCY STOP";
+          estopBtn.textContent = "\u26D4 EMERGENCY STOP";
           estopBanner.classList.remove("visible");
         }
       }
 
+      function setControlsBusy(isBusy) {
+        document.getElementById("btn-send").disabled = isBusy;
+        document.querySelectorAll(".chip").forEach((chip) => {
+          chip.disabled = isBusy;
+        });
+      }
+
       function clearTimeline() {
-        timelineEl.innerHTML = "";
+        timelineEl.replaceChildren();
         traceCount = 0;
         traceCounterEl.textContent = "0 steps";
       }
 
+      function createStatusIconEl(status) {
+        const icon = document.createElement("span");
+        if (status === "done") {
+          icon.className = "trace-check";
+          icon.textContent = "\u2713";
+        } else if (status === "error") {
+          icon.style.color = "#f87171";
+          icon.textContent = "\u2717";
+        } else {
+          icon.className = "trace-spinner";
+          icon.textContent = "\u25CF";
+        }
+        return icon;
+      }
+
       function addTraceCard(tag, tagClass, body, latencyMs, status = "active") {
-        if (traceCount === 0) timelineEl.innerHTML = "";
+        if (traceCount === 0) timelineEl.replaceChildren();
         traceCount++;
         traceCounterEl.textContent = `${traceCount} events`;
 
         const card = document.createElement("div");
         card.className = `trace-card ${status}`;
-        const statusIcon = status === "done"
-          ? `<span class="trace-check">&#x2713;</span>`
-          : status === "error"
-            ? `<span style="color:#f87171;">&#x2717;</span>`
-            : `<span class="trace-spinner">&#x25CF;</span>`;
 
-        card.innerHTML = `
-          <div class="trace-head">
-            <span class="trace-tag ${tagClass}">${tag}</span>
-            <span class="trace-meta">
-              <span>${latencyMs !== undefined ? `${latencyMs} ms` : ""}</span>
-              <span class="status-slot">${statusIcon}</span>
-            </span>
-          </div>
-          <div class="trace-body">${body}</div>
-        `;
+        const head = document.createElement("div");
+        head.className = "trace-head";
+
+        const tagEl = document.createElement("span");
+        tagEl.className = tagClass ? `trace-tag ${tagClass}` : "trace-tag";
+        tagEl.textContent = String(tag);
+
+        const meta = document.createElement("span");
+        meta.className = "trace-meta";
+
+        const latencyEl = document.createElement("span");
+        latencyEl.textContent = latencyMs !== undefined ? `${latencyMs} ms` : "";
+
+        const statusSlot = document.createElement("span");
+        statusSlot.className = "status-slot";
+        statusSlot.appendChild(createStatusIconEl(status));
+
+        meta.appendChild(latencyEl);
+        meta.appendChild(statusSlot);
+        head.appendChild(tagEl);
+        head.appendChild(meta);
+
+        const bodyEl = document.createElement("div");
+        bodyEl.className = "trace-body";
+        bodyEl.textContent = String(body);
+
+        card.appendChild(head);
+        card.appendChild(bodyEl);
         timelineEl.appendChild(card);
         timelineEl.scrollTop = timelineEl.scrollHeight;
         return card;
@@ -1587,7 +1663,9 @@
         card.classList.remove("active");
         card.classList.add("done");
         const slot = card.querySelector(".status-slot");
-        if (slot) slot.innerHTML = `<span class="trace-check">&#x2713;</span>`;
+        if (slot) {
+          slot.replaceChildren(createStatusIconEl("done"));
+        }
         if (extraMs !== undefined) {
           const meta = card.querySelector(".trace-meta span:first-child");
           if (meta) meta.textContent = `${extraMs} ms`;
@@ -1607,6 +1685,65 @@
         return !appState.estop && token === appState.runToken;
       }
 
+      function computeReachR(targetZ) {
+        // Gripper tip sits +0.095 m ahead of wrist in robot-local +Z
+        return Math.max(0.32, Math.min(0.92, Math.abs(targetZ - robotSim.z) - 0.095));
+      }
+
+      // Stream interpolated setpoints at ~25 Hz (every 40 ms) so FIFO genuinely
+      // accumulates Queue: 3-4 stale commands under 100-150 ms latency while
+      // DropOldest stays at Queue: 1 and tracks crisply.
+      async function streamTrajectory(targetCmd, durationMs, token) {
+        const startX = robotSim.x;
+        const startZ = robotSim.z;
+        const startYaw = robotSim.yaw;
+        const startEeY = robotSim.eeLocal.y;
+        const startEeR = robotSim.eeLocal.r;
+        const startGrip = robotSim.gripperOpen;
+
+        const stepMs = 40;
+        const steps = Math.max(1, Math.round(durationMs / stepMs));
+        const dYaw = targetCmd.yaw !== undefined ? shortestAngleDiff(startYaw, targetCmd.yaw) : 0;
+
+        for (let i = 1; i <= steps; i++) {
+          if (appState.estop || token !== appState.runToken) return false;
+          const t = i / steps;
+          const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+          const cmd = {};
+          if (targetCmd.x !== undefined) cmd.x = startX + (targetCmd.x - startX) * ease;
+          if (targetCmd.z !== undefined) cmd.z = startZ + (targetCmd.z - startZ) * ease;
+          if (targetCmd.yaw !== undefined) cmd.yaw = startYaw + dYaw * ease;
+          if (targetCmd.eeY !== undefined) cmd.eeY = startEeY + (targetCmd.eeY - startEeY) * ease;
+          if (targetCmd.eeR !== undefined) cmd.eeR = startEeR + (targetCmd.eeR - startEeR) * ease;
+          if (targetCmd.gripper !== undefined) cmd.gripper = startGrip + (targetCmd.gripper - startGrip) * ease;
+          pushControlCommand(cmd);
+          await sleep(stepMs);
+        }
+
+        const settleMs = Math.min(280, 90 + appState.latencyMs * 1.15);
+        return await waitForMotion(settleMs, token);
+      }
+
+      function returnOrphanedBookIfNeeded() {
+        if (!robotSim.heldBookId) return;
+        const orphan = appState.books.find((b) => b.id === robotSim.heldBookId);
+        if (orphan) {
+          const parsedSlot = Number(String(orphan.id || "").replace("book_", "")) - 1;
+          const homeSlot = Number.isInteger(orphan.home_table_slot)
+            ? orphan.home_table_slot
+            : (parsedSlot >= 0 && parsedSlot < TABLE_SLOTS.length ? parsedSlot : 0);
+          orphan.location = "table";
+          orphan.table_slot = homeSlot;
+          orphan.shelf_tier = null;
+          orphan.shelf_slot = null;
+          orphan.position = { ...TABLE_SLOTS[homeSlot] };
+        }
+        robotSim.heldBookId = null;
+        appState.heldBookId = null;
+        robotSim.gripperTarget = 1.0;
+        updateStatusHUD();
+      }
+
       // =========================================================================
       // 6. Physical Step Animation (shared by Backend SSE & Local Sandbox)
       // =========================================================================
@@ -1617,28 +1754,31 @@
         if (tool === "reset_scene") {
           resetLocalWorld();
           robotSim.heldBookId = null;
-          pushControlCommand({ x: 0, z: 0.15, yaw: 0, eeY: 1.05, eeR: 0.34, gripper: 1.0 });
           updateStatusHUD();
-          return await waitForMotion(500, token);
+          return await streamTrajectory({ x: 0, z: 0.15, yaw: 0, eeY: 1.05, eeR: 0.34, gripper: 1.0 }, 420, token);
         }
 
         if (tool === "navigate_to") {
           const wp = WAYPOINTS[args.target] || WAYPOINTS.home;
           const tx = args.x !== undefined ? Math.max(-0.85, Math.min(0.85, args.x)) : wp.x;
-          pushControlCommand({ x: tx, z: wp.z, yaw: wp.yaw, eeY: 1.12, eeR: 0.36 });
-          return await waitForMotion(620 + appState.latencyMs * 1.4, token);
+          return await streamTrajectory({ x: tx, z: wp.z, yaw: wp.yaw, eeY: 1.12, eeR: 0.36 }, 560, token);
         }
 
         if (tool === "pick_book") {
           const book = appState.books.find((b) => b.id === args.book_id);
           if (!book) return true;
-          // Reach toward book
-          const reachY = book.location === "table" ? 0.84 : book.position.y;
-          pushControlCommand({ x: Math.max(-0.85, Math.min(0.85, book.position.x)), eeY: reachY, eeR: 0.72, gripper: 1.0 });
-          if (!(await waitForMotion(420, token))) return false;
+          // Reach dynamically to the book's exact world Z distance so it never teleports
+          const reachY = book.location === "table" ? 0.82 : book.position.y;
+          const reachR = computeReachR(book.position.z);
+          const okReach = await streamTrajectory(
+            { x: Math.max(-0.85, Math.min(0.85, book.position.x)), eeY: reachY, eeR: reachR, gripper: 1.0 },
+            360,
+            token
+          );
+          if (!okReach) return false;
           // Close gripper & attach book
           pushControlCommand({ gripper: 0.0 });
-          if (!(await waitForMotion(220, token))) return false;
+          if (!(await waitForMotion(200 + appState.latencyMs * 0.5, token))) return false;
           if (book.location === "shelf" && book.shelf_tier !== null && book.shelf_slot !== null) {
             appState.shelfSlots[`${book.shelf_tier}:${book.shelf_slot}`] = null;
           }
@@ -1649,20 +1789,24 @@
           appState.heldBookId = book.id;
           updateStatusHUD();
           // Lift book safely
-          pushControlCommand({ eeY: 1.24, eeR: 0.42 });
-          return await waitForMotion(340, token);
+          return await streamTrajectory({ eeY: 1.24, eeR: 0.42 }, 280, token);
         }
 
         if (tool === "place_on_shelf") {
           const tier = Number(args.tier);
           const slot = Number(args.slot);
           const pos = shelfSlotPos(tier, slot);
-          // Extend arm to shelf slot
-          pushControlCommand({ x: Math.max(-0.85, Math.min(0.85, pos.x)), eeY: pos.y + 0.02, eeR: 0.76 });
-          if (!(await waitForMotion(460, token))) return false;
+          // Extend arm dynamically to shelf slot Z
+          const reachR = computeReachR(pos.z);
+          const okExtend = await streamTrajectory(
+            { x: Math.max(-0.85, Math.min(0.85, pos.x)), eeY: pos.y + 0.01, eeR: reachR },
+            380,
+            token
+          );
+          if (!okExtend) return false;
           // Release book onto shelf
           pushControlCommand({ gripper: 1.0 });
-          if (!(await waitForMotion(200, token))) return false;
+          if (!(await waitForMotion(180 + appState.latencyMs * 0.5, token))) return false;
 
           const book = appState.books.find((b) => b.id === robotSim.heldBookId);
           if (book) {
@@ -1676,13 +1820,11 @@
           appState.heldBookId = null;
           updateStatusHUD();
           // Retract arm
-          pushControlCommand({ eeY: 1.10, eeR: 0.36 });
-          return await waitForMotion(320, token);
+          return await streamTrajectory({ eeY: 1.10, eeR: 0.36 }, 260, token);
         }
 
         if (tool === "verify_shelf") {
-          pushControlCommand({ x: 0.0, z: 0.15, yaw: 0.0, eeY: 1.05, eeR: 0.34, gripper: 1.0 });
-          return await waitForMotion(450, token);
+          return await streamTrajectory({ x: 0.0, z: 0.15, yaw: 0.0, eeY: 1.05, eeR: 0.34, gripper: 1.0 }, 420, token);
         }
 
         return true;
@@ -1693,17 +1835,22 @@
       // =========================================================================
       async function runMission(instruction) {
         const text = instruction.trim();
-        if (!text) return;
+        if (!text || appState.busy) return;
 
         if (appState.estop) {
           addTraceCard("E-STOP BLOCKED", "error", "Emergency Stop is latched. Click RELEASE E-STOP to resume.", 0, "error");
           return;
         }
 
+        // Safely return any book left held in the gripper (e.g. after E-Stop mid-carry)
+        if (!appState.backendConnected) {
+          returnOrphanedBookIfNeeded();
+        }
+
         const token = ++appState.runToken;
         appState.busy = true;
         appState.robotState = "EXECUTING";
-        document.getElementById("btn-send").disabled = true;
+        setControlsBusy(true);
         clearTimeline();
         updateStatusHUD();
 
@@ -1719,7 +1866,7 @@
           if (token === appState.runToken) {
             appState.busy = false;
             if (!appState.estop) appState.robotState = "IDLE";
-            document.getElementById("btn-send").disabled = false;
+            setControlsBusy(false);
             updateStatusHUD();
           }
         }
@@ -1771,6 +1918,46 @@
         );
       }
 
+      async function handleBackendEvent(ev, token) {
+        if (appState.estop || token !== appState.runToken) {
+          addTraceCard("HALTED", "error", "Execution halted by Emergency Stop.", 0, "error");
+          return false;
+        }
+        if (ev.event === "perceive") {
+          const c = addTraceCard("[Perceive]", "perceive", ev.data.summary, ev.data.latency_ms, "done");
+          await waitForMotion(180, token);
+          markCardDone(c);
+        } else if (ev.event === "plan") {
+          const c = addTraceCard(
+            "[Plan]", "plan",
+            `[${ev.data.mode}] Planned ${ev.data.step_count} steps for "${ev.data.instruction}".`,
+            ev.data.latency_ms, "done"
+          );
+          await waitForMotion(200, token);
+          markCardDone(c);
+        } else if (ev.event === "tool_call") {
+          const tStep = performance.now();
+          const tag = ev.data.tool === "verify_shelf" ? "[Verify]" : `[Tool: ${ev.data.tool}]`;
+          const cls = ev.data.tool === "verify_shelf" ? "verify" : "";
+          const card = addTraceCard(tag, cls, ev.data.summary, ev.data.latency_ms, "active");
+          const ok = await animateToolStep({ tool: ev.data.tool, args: ev.data.args }, token);
+          if (!ok) {
+            addTraceCard("HALTED", "error", "Motion halted mid-step by Emergency Stop.", 0, "error");
+            return false;
+          }
+          markCardDone(card, Math.round(performance.now() - tStep));
+        } else if (ev.event === "error") {
+          addTraceCard("ERROR", "error", ev.data.error || "Planner error", 0, "error");
+          return false;
+        } else if (ev.event === "done") {
+          syncFromBackendScene(ev.data.scene);
+          robotSim.heldBookId = appState.heldBookId;
+          updateStatusHUD();
+          addTraceCard("[Done]", "verify", `Backend mission complete (${ev.data.total_steps} steps).`, ev.data.total_latency_ms, "done");
+        }
+        return true;
+      }
+
       async function runBackendMission(instruction, token) {
         const resp = await fetch("/api/plan", {
           method: "POST",
@@ -1782,45 +1969,45 @@
           throw new Error(errData.error || `HTTP ${resp.status}`);
         }
 
-        const rawText = await resp.text();
-        const events = parseSSE(rawText);
+        if (!resp.body || typeof resp.body.getReader !== "function") {
+          const rawText = await resp.text();
+          for (const ev of parseSSE(rawText)) {
+            if (!(await handleBackendEvent(ev, token))) return;
+          }
+          return;
+        }
 
-        for (const ev of events) {
-          if (appState.estop || token !== appState.runToken) {
-            addTraceCard("HALTED", "error", "Execution halted by Emergency Stop.", 0, "error");
-            return;
-          }
-          if (ev.event === "perceive") {
-            const c = addTraceCard("[Perceive]", "perceive", ev.data.summary, ev.data.latency_ms, "done");
-            await waitForMotion(180, token);
-            markCardDone(c);
-          } else if (ev.event === "plan") {
-            const c = addTraceCard(
-              "[Plan]", "plan",
-              `[${ev.data.mode}] Planned ${ev.data.step_count} steps for "${ev.data.instruction}".`,
-              ev.data.latency_ms, "done"
-            );
-            await waitForMotion(200, token);
-            markCardDone(c);
-          } else if (ev.event === "tool_call") {
-            const tStep = performance.now();
-            const tag = ev.data.tool === "verify_shelf" ? "[Verify]" : `[Tool: ${ev.data.tool}]`;
-            const cls = ev.data.tool === "verify_shelf" ? "verify" : "";
-            const card = addTraceCard(tag, cls, ev.data.summary, ev.data.latency_ms, "active");
-            const ok = await animateToolStep({ tool: ev.data.tool, args: ev.data.args }, token);
-            if (!ok) {
-              addTraceCard("HALTED", "error", "Motion halted mid-step by Emergency Stop.", 0, "error");
-              return;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            let sepIdx = buffer.indexOf("\n\n");
+            while (sepIdx !== -1) {
+              const block = buffer.slice(0, sepIdx);
+              buffer = buffer.slice(sepIdx + 2);
+              for (const ev of parseSSE(block)) {
+                if (!(await handleBackendEvent(ev, token))) {
+                  await reader.cancel().catch(() => {});
+                  return;
+                }
+              }
+              sepIdx = buffer.indexOf("\n\n");
             }
-            markCardDone(card, Math.round(performance.now() - tStep));
-          } else if (ev.event === "error") {
-            addTraceCard("ERROR", "error", ev.data.error || "Planner error", 0, "error");
-            return;
-          } else if (ev.event === "done") {
-            syncFromBackendScene(ev.data.scene);
-            updateStatusHUD();
-            addTraceCard("[Done]", "verify", `Backend mission complete (${ev.data.total_steps} steps).`, ev.data.total_latency_ms, "done");
           }
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            for (const ev of parseSSE(buffer)) {
+              if (!(await handleBackendEvent(ev, token))) return;
+            }
+          }
+        } finally {
+          reader.releaseLock();
         }
       }
 
@@ -1862,7 +2049,7 @@
       document.getElementById("btn-reset").addEventListener("click", async () => {
         appState.runToken++;
         appState.busy = false;
-        document.getElementById("btn-send").disabled = false;
+        setControlsBusy(false);
         if (appState.backendConnected) {
           try {
             const r = await fetch("/api/reset", { method: "POST" });
@@ -1886,7 +2073,11 @@
 
       document.getElementById("btn-estop").addEventListener("click", async () => {
         const nextActive = !appState.estop;
-        if (nextActive) appState.runToken++;
+        if (nextActive) {
+          appState.runToken++;
+          appState.busy = false;
+          pinRobotTargetsToCurrent();
+        }
         if (appState.backendConnected) {
           try {
             const r = await fetch("/api/estop", {
@@ -1895,6 +2086,10 @@
               body: JSON.stringify({ active: nextActive }),
             });
             const d = await r.json();
+            if (d.scene) {
+              syncFromBackendScene(d.scene);
+              robotSim.heldBookId = appState.heldBookId;
+            }
             appState.estop = Boolean(d.estop);
           } catch (_) {
             appState.estop = nextActive;
@@ -1904,12 +2099,12 @@
         }
         appState.robotState = appState.estop ? "E_STOP_LATCHED" : "IDLE";
         if (appState.estop) {
-          robotSim.commandQueue.length = 0;
+          pinRobotTargetsToCurrent();
           addTraceCard("[E-STOP]", "error", "Emergency Stop LATCHED — immediate damped halt engaged.", 0, "error");
         } else {
           addTraceCard("[E-STOP]", "verify", "Emergency Stop RELEASED — robot ready for commands.", 0, "done");
         }
-        document.getElementById("btn-send").disabled = false;
+        setControlsBusy(false);
         updateStatusHUD();
       });
 

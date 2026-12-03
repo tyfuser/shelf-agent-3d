@@ -4,6 +4,8 @@
 
 > **[Launch Live 3D Demo](https://tyfuser.github.io/shelf-agent-3d/)** — zero install, runs directly in your browser.
 
+![shelf-agent-3d Live 3D Demo](docs/hero_demo.png)
+
 ---
 
 ## What It Does

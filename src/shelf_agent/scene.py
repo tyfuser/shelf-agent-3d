@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -44,6 +45,27 @@ class SceneValidationError(ValueError):
     def __init__(self, message: str, code: str = "VALIDATION_ERROR") -> None:
         super().__init__(message)
         self.code = code
+
+
+def _validate_finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise SceneValidationError(
+            f"Invalid coordinate '{name}': boolean is not allowed.",
+            code="INVALID_COORDINATE",
+        )
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise SceneValidationError(
+            f"Invalid coordinate '{name}': {value!r} is not a number.",
+            code="INVALID_COORDINATE",
+        ) from exc
+    if not math.isfinite(num):
+        raise SceneValidationError(
+            f"Invalid coordinate '{name}': {value!r} must be finite.",
+            code="INVALID_COORDINATE",
+        )
+    return num
 
 
 @dataclass
@@ -164,9 +186,9 @@ class LibraryScene:
         return self.set_estop(not self.robot.estop)
 
     def shelf_slot_position(self, tier: int, slot: int) -> dict[str, float]:
-        if tier not in SHELF_TIER_META:
+        if isinstance(tier, bool) or tier not in SHELF_TIER_META:
             raise SceneValidationError(f"Invalid shelf tier: {tier}. Must be 1, 2, or 3.")
-        if slot not in range(4):
+        if isinstance(slot, bool) or slot not in range(4):
             raise SceneValidationError(f"Invalid shelf slot: {slot}. Must be 0..3.")
         return {
             "x": SHELF_SLOT_XS[slot],
@@ -189,9 +211,12 @@ class LibraryScene:
                 f"Unknown navigation target '{target}'. Valid: {sorted(WAYPOINTS)}"
             )
         wp = WAYPOINTS[target]
-        self.robot.x = wp["x"] if x is None else max(-0.9, min(0.9, float(x)))
-        self.robot.z = wp["z"]
-        self.robot.yaw = wp["yaw"]
+        raw_x = wp["x"] if x is None else _validate_finite_float(x, "x")
+        raw_z = _validate_finite_float(wp["z"], "z")
+        raw_yaw = _validate_finite_float(wp["yaw"], "yaw")
+        self.robot.x = max(-0.9, min(0.9, raw_x))
+        self.robot.z = raw_z
+        self.robot.yaw = raw_yaw
         self.robot.state = "EXECUTING"
         self.step_count += 1
         return {
